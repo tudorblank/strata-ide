@@ -2,7 +2,8 @@
 name = "strata"
 version = "0.1.0"
 edition = "2024"
-description = "Turns a Rust codebase into a map you can zoom into"
+description = "Strata IDE: a spatial Rust IDE. Your whole project is a map you can zoom into"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 syn = { version = "2", features = ["full", "visit"] }                # where each item starts and ends

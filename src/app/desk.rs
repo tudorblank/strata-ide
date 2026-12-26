@@ -56,7 +56,7 @@ impl Desk {
     pub fn tab(&mut self) -> Option<&mut Tab> { let at = self.at?; self.tabs.iter_mut().find(|t| t.id == at) }
     pub fn app(&mut self) -> Option<&mut App> { self.tab().map(|t| &mut t.app) }
     pub fn news(&mut self, id: u64, news: News) { if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) { tab.app.news(news); } } // closed already? Then nobody wants to know
-    pub fn title(&mut self) -> String { self.app().map_or("Strata".into(), |a| a.title()) }
+    pub fn title(&mut self) -> String { self.app().map_or("Strata IDE".into(), |a| a.title()) }
 
     // where to start looking for the next one: next to the last one
     pub fn near(&self) -> Option<PathBuf> { self.recent.iter().filter_map(|r| r.parent()).find(|p| p.is_dir()).map(PathBuf::from) }
@@ -317,9 +317,9 @@ impl Desk {
         let why = if self.trouble.is_empty() { Vec::new() } else { flow(p, &[crate::side::doc::span(&self.trouble, Font::Ui, 13.0, GONE)], wide) };
         let high = 130.0 + why.len() as f64 * 19.0 + (self.inside.len() + self.recent.len()) as f64 * 30.0 + 60.0;
         let mut y = (BAR + (h - BAR - high) * 0.4).max(BAR + 16.0);
-        p.text(x, y + 14.0, Font::UiBold, 26.0, BRIGHT, "Strata");
+        p.text(x, y + 14.0, Font::UiBold, 26.0, BRIGHT, "Strata IDE");
         y += 44.0;
-        let words = flow(p, &[dim("Open a folder with a Rust project, and see it as a map.")], wide);
+        let words = flow(p, &[dim("A spatial Rust IDE. Open a folder with a Rust project, and see it as a map.")], wide);
         write(p, &words, x, y, 19.0);
         y += 36.0;
         let r = rect(x, y, 190.0f64.min(wide), 36.0);

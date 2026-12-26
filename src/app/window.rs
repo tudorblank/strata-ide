@@ -167,7 +167,7 @@ pub fn frame(desk: &mut Desk, painter: &mut Painter, scale: f64, w: f64, h: f64,
 impl ApplicationHandler<Event> for Shell {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.screen.is_some() { return }
-        let how = Window::default_attributes().with_title("Strata").with_inner_size(LogicalSize::new(1600.0, 950.0)).with_min_inner_size(LogicalSize::new(640.0, 400.0));
+        let how = Window::default_attributes().with_title("Strata IDE").with_inner_size(LogicalSize::new(1600.0, 950.0)).with_min_inner_size(LogicalSize::new(640.0, 400.0));
         #[cfg(target_os = "linux")]
         let how = winit::platform::wayland::WindowAttributesExtWayland::with_name(how, "strata", "");
         let made = events.create_window(how).map_err(|e| format!("can't open a window: {e}")).and_then(|window| {

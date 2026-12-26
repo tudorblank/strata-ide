@@ -203,7 +203,7 @@ impl App {
         if self.ready && self.writing.is_none() && std::mem::take(&mut self.noted) { self.look_in(); }
     }
 
-    pub fn title(&self) -> String { if self.ready { format!("{}{} – Strata", if self.yours.pending() { "● " } else { "" }, self.view.world.map.name) } else { "Strata".into() } }
+    pub fn title(&self) -> String { if self.ready { format!("{}{} – Strata IDE", if self.yours.pending() { "● " } else { "" }, self.view.world.map.name) } else { "Strata IDE".into() } }
 
     // --- where everything goes
 
