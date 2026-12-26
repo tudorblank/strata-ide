@@ -73,7 +73,9 @@ impl Desk {
         self.number += 1;
         let (id, memory) = (self.number, self.keep.then(|| memory(&root)));
         let looked = Looked::open(memory.as_ref().map(|m| m.with_extension("seen.json")));
-        let app = App::new(self.char_width, memory);
+        // a check only writes in a copy that's made for it
+        let inside = (self.keep || root.join(places::MAY).exists()).then(|| root.clone());
+        let app = App::new(self.char_width, memory, inside);
         let ((orders, listen), stop) = (channel(), Stop::default());
         self.jobs.push(Job { id, project: Project::new(root.clone(), Reader::new(self.careful, stop.clone()), looked, app.since()), orders: listen });
         self.recent.retain(|r| *r != root);

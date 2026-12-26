@@ -16,18 +16,18 @@ impl App {
             None => "", Some(What::Folder) => "Folder", Some(What::File) => "File", Some(What::Member) => "Member", Some(What::Tile) if self.view.start_of(self.view.selected.unwrap_or(0)).is_some() => "Function", Some(What::Tile) if self.is_type() => "Type", Some(What::Tile) => "Code", Some(_) => "Type",
         } };
         let numbered = |name: &str, n: usize| if n > 0 { format!("{name} {n}") } else { name.into() };
-        let all = [(Leaf::Here, here.to_string()), (Leaf::Project, "Project".into()), (Leaf::Problems, numbered("Problems", errors)), (Leaf::Changes, numbered("Changes", changed)), (Leaf::Notes, numbered("Notes", self.yours.notes().len())), (Leaf::Help, "Help".into())];
+        let all = [(Leaf::Here, here.to_string()), (Leaf::Overview, "Overview".into()), (Leaf::Folders, "Folders".into()), (Leaf::Problems, numbered("Problems", errors)), (Leaf::Changes, numbered("Changes", changed)), (Leaf::Notes, numbered("Notes", self.yours.notes().len())), (Leaf::Help, "?".into())];
         let long: Vec<f64> = all.iter().map(|(_, name)| if name.is_empty() { 0.0 } else { p.wide(Font::UiMedium, 12.5, name) }).collect();
         let many = long.iter().filter(|w| **w > 0.0).count() as f64;
         // many of them, with long numbers: a bit smaller
-        let part = ((bar.w - 16.0 - many * 5.0) / long.iter().sum::<f64>().max(1.0)).min(1.0);
+        let part = ((bar.w - 16.0 - many * 11.0) / long.iter().sum::<f64>().max(1.0)).min(1.0);
         let long: Vec<f64> = long.into_iter().map(|w| w * part).collect();
-        let gap = ((bar.w - 16.0 - long.iter().sum::<f64>()) / many.max(1.0)).clamp(4.0, 22.0);
+        let gap = ((bar.w - 16.0 - long.iter().sum::<f64>()) / many.max(1.0)).clamp(11.0, 22.0);
         let mut x = bar.x + 8.0;
         for ((leaf, name), wide) in all.into_iter().zip(long) {
             if name.is_empty() { continue }
             let r = rect(x, bar.y, wide + gap, bar.h);
-            let hot = zones.add(p, r, Act::Leaf(leaf), Point::None, "");
+            let hot = zones.add(p, r, Act::Leaf(leaf), Point::None, if leaf == Leaf::Help { "Help" } else { "" });
             let on = leaf == now;
             if on { p.fill(rect(r.x + gap / 2.0 - 3.0, r.bottom() - 3.0, wide + 6.0, 3.0), 1.5, ACCENT); }
             p.text(x + gap / 2.0, bar.y + bar.h / 2.0, Font::UiMedium, 12.5 * part, if on { crate::draw::ink::BRIGHT } else if leaf == Leaf::Problems && errors > 0 { GONE } else if hot { TEXT } else { DIM }, &name);

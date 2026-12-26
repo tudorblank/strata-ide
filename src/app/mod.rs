@@ -21,7 +21,7 @@ use crate::side::doc::{dim, Doc, flow, Item, key_cap, sections, write};
 use crate::side::panel::{Panel, starts_open};
 use crate::side::small::{draw_peek, draw_tour, Found, Peek, Pick, Pins, Search};
 use crate::side::strip::Strip;
-use crate::ui::{Act, button, Edge, Leaf, Point, Scroll, Zone, Zones};
+use crate::ui::{Act, button, Edge, Leaf, Point, Scroll, Sharing, Zone, Zones};
 use crate::view::{Camera, Hit, View};
 use crate::view::ask::{Data, Near};
 use crate::view::layout::{Id, Plan, What};
@@ -115,23 +115,27 @@ pub struct App {
     placed: HashMap<usize, Rect>, // where the notes are on the map, now
     hang: Option<(usize, f64)>, // you drag the top of that note, so its bottom has to stay there
     until: Option<f64>, // what it says at the top goes away then
+    noted: bool, // there's something new in the project's notes, but you're in the middle of something
 }
 
 impl App {
-    pub fn new(char_width: f64, file: Option<PathBuf>) -> Self {
-        let yours = Yours::open(file);
+    // `file`: where it's kept what you make. `root`: the project, if your notes may go in there
+    pub fn new(char_width: f64, file: Option<PathBuf>, root: Option<PathBuf>) -> Self {
+        let yours = Yours::open(file, root);
         let mut view = View::new(char_width);
         view.read = yours.read().iter().copied().collect();
         Self {
             view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), pins: Pins::new(yours.pins().to_vec()), walk: None, home: None,
             history: Vec::new(), ahead: Vec::new(), tests: false, yours, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
             mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
-            leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None,
+            leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None, noted: false,
         }
     }
 
     pub fn since(&self) -> Since { self.yours.since() }
     pub fn say(&mut self, words: String, bad: bool) { (self.state, self.until) = ((words, bad), None); }
+    #[cfg(feature = "check")]
+    pub fn at_top(&self) -> &str { &self.state.0 }
     fn say_short(&mut self, words: &str) { self.say(words.into(), false); self.until = Some(self.now + 1800.0); }
     // what whoever reads the project has to say
     pub fn news(&mut self, news: News) {
@@ -144,6 +148,7 @@ impl App {
             News::Checked(found) => self.checked(*found),
             News::Explained(code, text) => { self.explained.insert(code, Some(crate::map::intro::read(&text))); if self.ready { self.light(); } }
             News::Changed(yes) => self.changed = yes,
+            News::Notes => { self.noted = true; self.catch_up(); }
             // same code, compared with something else. You asked for that
             News::Compared(world) => { if !self.reading { self.say(String::new(), false); } self.waiting = Some(world); self.catch_up(); }
             News::Past(list) => self.past(list),
@@ -153,7 +158,7 @@ impl App {
                 (self.changed, self.updating, self.trouble) = (false, None, None);
                 self.waiting = Some(world);
                 self.catch_up();
-                if let Some((words, bad)) = self.yours.said() { self.say(words, bad); self.until = Some(self.now + if bad { 20_000.0 } else { 7000.0 }); }
+                self.say_yours();
             }
         }
     }
@@ -195,6 +200,7 @@ impl App {
     fn catch_up(&mut self) {
         if self.ready && (self.busy() || self.view.flies()) { return }
         if let Some(world) = self.waiting.take() { self.arrange(Some(*world)); }
+        if self.ready && self.writing.is_none() && std::mem::take(&mut self.noted) { self.look_in(); }
     }
 
     pub fn title(&self) -> String { if self.ready { format!("{}{} – Strata", if self.yours.pending() { "● " } else { "" }, self.view.world.map.name) } else { "Strata".into() } }
@@ -228,15 +234,16 @@ impl App {
     }
     fn sees_all(&self) -> bool { self.view.selected.is_none() && (self.view.camera.zoom / self.view.fit - 1.0).abs() < 0.01 }
 
-    pub fn panel<'a>(&'a self, pinned: &'a dyn Fn(usize) -> bool) -> Panel<'a> { Panel { page: self.page, leaf: self.leaf(), checked: &self.checked, checking: self.checking.is_some(), explained: &self.explained, notes: self.yours.notes(), pending: self.yours.pending(), file: self.yours.place(), places: Vec::new(), view: &self.view, tests: self.tests, pinned } }
+    pub fn panel<'a>(&'a self, pinned: &'a dyn Fn(usize) -> bool) -> Panel<'a> { Panel { page: self.page, leaf: self.leaf(), checked: &self.checked, checking: self.checking.is_some(), explained: &self.explained, yours: &self.yours, places: Vec::new(), view: &self.view, tests: self.tests, pinned } }
 
     // the page you see. Nothing selected, and nothing asked? Then it's about the project
-    fn leaf(&self) -> Leaf { if self.leaf == Leaf::Here && self.view.selected.is_none() && self.mode.is_none() { Leaf::Project } else { self.leaf } }
+    fn leaf(&self) -> Leaf { if self.leaf == Leaf::Here && self.view.selected.is_none() && self.mode.is_none() { Leaf::Overview } else { self.leaf } }
 
     // --- choosing
 
-    pub fn select(&mut self, id: Option<Id>, line: Option<usize>) {
-        (self.view.selected, self.view.target, self.mode, self.page, self.leaf) = (id, line, None, None, Leaf::Here);
+    pub fn select(&mut self, id: Option<Id>, line: Option<usize>) { self.select_on(Leaf::Here, id, line); }
+    fn select_on(&mut self, leaf: Leaf, id: Option<Id>, line: Option<usize>) {
+        (self.view.selected, self.view.target, self.mode, self.page, self.leaf) = (id, line, None, None, leaf);
         if let Some(id) = id.filter(|&id| self.view.what(id).is_some()) {
             let key = self.view.plan.key(id).to_string();
             self.yours.been(key, line);
@@ -279,7 +286,8 @@ impl App {
         let been = !self.yours.places().is_empty() && self.page.is_none();
         let items = if self.ready { Panel { places, ..self.panel(&|t| shown.contains(&t)) }.show(near.as_ref(), self.mode.as_ref(), &data) } else { Vec::new() };
         let items = sections(items, &|name| self.yours.fold(name).unwrap_or(starts_open(name) && !(been && name == "Start here")));
-        let last = Some((self.view.selected, self.mode.as_ref().map(|m| m.ask), self.page, self.leaf()));
+        // a tree stays where it is, whatever you click in it
+        let last = Some((self.view.selected.filter(|_| self.leaf != Leaf::Folders), self.mode.as_ref().map(|m| m.ask), self.page, self.leaf()));
         self.doc.set(items, self.last == last); // the same thing again: don't jump to the top
         self.last = last;
         self.tell();
@@ -508,6 +516,14 @@ impl App {
                 self.arrange(None);
                 self.glide(&old, before);
             }
+            Act::File(id) => if id < self.view.plan.boxes.len() {
+                self.remember();
+                self.hide();
+                self.select_on(Leaf::Folders, Some(id), None);
+                self.view.fly(self.view.aim(Some(id)), self.now);
+            },
+            Act::Folder(path, open) => { self.yours.set_fold(crate::side::panel::fold_name(&path), open); self.light(); }
+            Act::Boxes(what) => self.share(what),
             Act::Undo(back) => self.undo(back),
             Act::Save => { self.commit(); }
             Act::NewNote => { let at = (self.view.w / 2.0 - 100.0, self.view.h / 2.0 - 60.0); self.new_note(at); }
@@ -536,7 +552,56 @@ impl App {
 
     // Saves your project. false: it couldn't, and then it still waits
     pub fn commit(&mut self) -> bool {
-        match self.yours.commit() { Ok(()) => { self.say_short("Saved"); true } Err(why) => { self.say(why, true); false } }
+        let done = self.same_note(|app| app.yours.commit());
+        let words = match &done { Ok(true) => "Saved. Your notes are in the project now, in .strata", _ => "Saved" };
+        self.told_or(done.map(|_| ()), words)
+    }
+    fn told_or(&mut self, done: Result<(), String>, words: &str) -> bool {
+        let fine = done.is_ok();
+        match done { Ok(()) => { self.say(words.into(), false); self.until = Some(self.now + if words.len() > 20 { 7000.0 } else { 1800.0 }); } Err(why) => self.say(why, true) }
+        self.say_yours();
+        if self.ready { self.light(); }
+        fine
+    }
+    // something `yours` wants you to know
+    fn say_yours(&mut self) { if let Some((words, bad)) = self.yours.said() { self.say(words, bad); self.until = Some(self.now + if bad { 20_000.0 } else { 7000.0 }); } }
+
+    // The notes can be others after this, or in another order. You go on writing in the same one
+    fn same_note<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let id = self.writing.as_ref().and_then(|w| self.yours.notes().get(w.note)).map(|n| n.id.clone());
+        let done = change(self);
+        if let (Some(id), Some(w)) = (id, &mut self.writing) {
+            let (all, text) = (self.yours.notes(), w.line.typed());
+            // yours can be the copy, when somebody else wrote in that one too
+            match all.iter().position(|n| n.id == id && n.text == text).or_else(|| all.iter().position(|n| n.text == text)) { Some(at) => w.note = at, None => self.writing = None }
+        }
+        self.zones.clear(); // a button of a note knows its number
+        done
+    }
+
+    // somebody else changed the notes in the project, or shared where the boxes are
+    fn look_in(&mut self) {
+        match self.same_note(|app| app.yours.look()) {
+            Ok(came) => if came.boxes {
+                let (old, before) = (self.view.plan.clone(), self.view.camera);
+                self.arrange(None);
+                self.glide(&old, before);
+            } else if came.notes { self.light(); },
+            Err(why) => self.say(format!("Strata can’t read the notes in this project. {why}"), true),
+        }
+        self.say_yours();
+    }
+    fn share(&mut self, what: Sharing) {
+        if !self.ready { return }
+        self.written();
+        if what == Sharing::Follow {
+            let (old, before) = (self.view.plan.clone(), self.view.camera);
+            self.yours.follow(self.tests);
+            self.arrange(None);
+            return self.glide(&old, before);
+        }
+        let done = self.yours.share(what == Sharing::Share);
+        self.told_or(done, if what == Sharing::Share { "Shared. It’s in the project now, in .strata" } else { "Not shared anymore. Nothing moves" });
     }
     // back to how you saved it. Only when it closes
     pub fn forget(&mut self) { self.writing = None; self.yours.forget(); }
@@ -813,7 +878,7 @@ mod tests {
 
     #[test]
     fn a_new_map_doesnt_move_what_you_look_at() {
-        let mut app = App::new(8.0, None);
+        let mut app = App::new(8.0, None, None);
         app.resize(1600.0, 900.0);
         app.news(News::Ready(shop(&[5, 5, 5, 5])));
         let id = app.view.plan.tiles[2].unwrap();
@@ -835,7 +900,7 @@ mod tests {
 
     #[test]
     fn a_new_map_waits_until_you_let_go() {
-        let mut app = App::new(8.0, None);
+        let mut app = App::new(8.0, None, None);
         app.resize(1600.0, 900.0);
         app.news(News::Ready(shop(&[5, 5])));
         let map = app.map_frame();

@@ -35,7 +35,7 @@ You need `cargo`, and rust-analyzer: either installed, or as `bin/rust-analyzer`
 what changed.
 
 Any folder with a Cargo.toml works, and any folder inside one. One package of a bigger project works too. If it uses a
-package next door, the Project page says which folder to open to see both.
+package next door, the Overview page says which folder to open to see both.
 
     --print    only prints the folders and the arrows between them. Without a path it takes the folder you're in
     --careful  doesn't run the project's build.rs and macros. What they write isn't on the map then
@@ -88,7 +88,7 @@ and others come forward. One that only passes by, between two things that aren't
 file or a folder for all of its own arrows.
 
 **Boxes** fit what's in them. A small folder is drawn bigger so you can read its name, and its code grows along.
-Everything keeps its place when the code changes, unless you add or remove a folder. "Tidy up the map" on the Project page starts over.
+Everything keeps its place when the code changes, unless you add or remove a folder. "Tidy up the map" on the Overview page starts over.
 
 **Outlines** help you see where one box stops. The one below the mouse has the brightest, then the boxes around it, then the ones
 next to it.
@@ -98,14 +98,17 @@ page has all of it, sorted by reason.
 
 **What the project says about itself** is at the top of a folder or a file: the whole text, with its titles. `/` finds words in it too.
 
-**The side bar** has pages: what you selected, Project, Problems, Changes, Notes and Help. On a page everything is in sections you can open
+**The side bar** has pages: what you selected, Overview, Folders, Problems, Changes, Notes and `?` for help. On a page everything is in sections you can open
 and close, and Strata remembers which ones you like open. What you need least often starts closed.
 
-**"Start here"** on the Project page has the beginning of the README, where the programs start, the examples, what a library gives to
+**"Start here"** on the Overview page has the beginning of the README, where the programs start, the examples, what a library gives to
 other projects, the longest introductions, and the types that are inside many others. Those are places to begin. Strata
 can't know what's important.
 
-**The Project page** also has where you were last time, where it can crash, what nothing uses, what only tests use, which folders use each other, your tours and broken rules, and
+**The Folders page** has your files in the folders they're really in, with their errors and changes. Click a name to go to its box, and the arrow to
+open a folder.
+
+**The Overview page** also has where you were last time, where it can crash, what nothing uses, what only tests use, which folders use each other, your tours and broken rules, and
 what isn't on the map with the reason.
 
 ## Make it yours
@@ -136,8 +139,19 @@ nothing to save. Close it before that, and Strata asks: save, don't save, or can
 Did Strata or your computer stop before you saved? Then your work is still there when you open the project again, and still waiting to be saved.
 Where you were, what you kept open, what you've read and which sections you like open save themselves.
 
-The Notes page says in which file it is. That's in Strata's own `memory/`, never in your project, so copy it if you want to keep it
-safe. It only fits a project at the same path. Don't open the same project in two Stratas at once: the last one that saves wins.
+**Your notes are in the project,** in `.strata/notes`, once you save. So they go along with the code: commit that folder, and everybody who opens the
+project in Strata sees them. That's all Strata ever writes in a project, and only when you save or share.
+
+- Each note is a small text file of its own, so git can merge them. Did you both write in the same note, and does git ask you to choose? Then fix that file
+  like any other, or in Strata.
+- Somebody else's notes appear by themselves, also while you have unsaved ones. Did you both change the same one? Then both stay.
+- Does your project go to crates.io? Then put `exclude = [".strata"]` in the `[package]` part of its Cargo.toml, or your notes go there too.
+
+**Where your boxes are is yours alone,** until you click "Share where my boxes are" on the Notes page. Then it's in `.strata/boxes.txt`, and everybody who
+didn't move any boxes sees them like you do. Move one yourself, and you have your own again.
+
+What's only yours is in Strata's own `memory/`. That fits a project at the same path. Don't open the same project in two Stratas on one computer: of
+where your boxes are, the last one that saves wins.
 
 ## What's wrong
 
@@ -240,7 +254,7 @@ that are handed over too. Those steps are dashed.
 - "Where it can crash" only knows what's written: unwrap, expect, panic!, assert! and `a[i]`. Not what a library does.
 - "Held by" is about types, not about one value while it runs.
 - "What leads here" is what can happen, not what always does.
-- Who uses code that's switched off here, and what it uses. A whole file that's switched off isn't on the map. The Project page
+- Who uses code that's switched off here, and what it uses. A whole file that's switched off isn't on the map. The Overview page
   lists it, with the reason.
 - What a macro inside an `impl` writes, if it isn't normal code. The macro is on the map then, not its functions.
 
@@ -265,7 +279,7 @@ code can't say goes in `notes/<the project's folder name>.txt`, one line each. Y
 - `tour:` is a walk through the code, one stop per line.
 
 Strata says so when a note is about something that's gone, or when a file has none. Git ignores `notes/`: they're about
-your projects, not about Strata. So keep a copy yourself. `memory/` is ignored too. It has your sticky notes, the boxes you moved, where you
+your projects, not about Strata. So keep a copy yourself. `memory/` is ignored too. It has the boxes you moved, the notes you didn't save yet, where you
 were the last time, which projects you opened, what you've read, and a copy of the project's Rust files from your last look. Strata makes the first copy when it
 opens a project.
 

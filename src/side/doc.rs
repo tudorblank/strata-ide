@@ -43,6 +43,7 @@ pub enum Item {
     Code(Vec<(Color, String)>), // with a frame around it, and as wide as it wants
     Fold { row: Row, inner: Vec<Item>, open: usize }, // `open`: how many it put below itself
     More(String, Vec<Item>), // the rest of a long list, and what to call it
+    Branch { row: Row, deep: usize, turn: Option<(bool, Act)>, here: bool }, // of a tree. `turn`: is it open, and what turns that around. None: nothing below it. `here`: that's what you selected
     Here, // nothing to see: this is what we came for
     Keys(&'static [(&'static str, &'static str)]),
     Legend,
@@ -116,7 +117,7 @@ impl Doc {
                 Item::Section { .. } => (12.0, 34.0, Vec::new()),
                 Item::Text { spans, above, note, .. } => { let lines = flow(p, spans, room - if *note { 12.0 } else { 0.0 }); (*above, lines.len() as f64 * 19.5, lines) }
                 Item::Row(row) => (0.0, if is_line(row) { 24.5 } else { 26.5 }, Vec::new()),
-                Item::Fold { .. } | Item::More(..) => (0.0, 26.5, Vec::new()),
+                Item::Fold { .. } | Item::Branch { .. } | Item::More(..) => (0.0, 26.5, Vec::new()),
                 Item::Here => (0.0, 0.0, Vec::new()),
                 Item::Wide { .. } => (14.0, 33.5, Vec::new()),
                 Item::Choices(list) => (4.0, list.len().div_ceil(2) as f64 * 34.0 - 4.0, Vec::new()),
@@ -191,6 +192,21 @@ impl Doc {
                 // which way it goes
                 let (x, side) = (r.x + 3.0, 3.0);
                 if *open > 0 { p.head((x - side, middle - 2.0), (x + side, middle - 2.0), (x, middle + 2.5), FAINT); } else { p.head((x - 2.0, middle - side), (x + 2.5, middle), (x - 2.0, middle + side), FAINT); }
+            }
+            Item::Branch { row, deep, turn, here } => {
+                let whole = rect(r.x - 8.0, r.y, r.w + 16.0, r.h);
+                if *here { p.fill(whole, 5.0, RAISED); }
+                let left = (*deep as f64 * 14.0).min(r.w / 2.0);
+                let row = Row { inner: true, ..row.clone() };
+                draw_row(p, zones, &row, rect(whole.x + left, whole.y, whole.w - left, whole.h));
+                let (x, side) = (r.x + left + 3.0, 3.0);
+                let open = turn.as_ref().map(|t| t.0);
+                if let Some((_, act)) = turn.as_ref().filter(|t| t.1 != row.act) { let place = rect(x - 9.0, whole.y, 18.0, whole.h); if zones.add(p, place, act.clone(), Point::None, "") { p.fill(place, 5.0, RAISED); } }
+                match open {
+                    Some(true) => p.head((x - side, middle - 2.0), (x + side, middle - 2.0), (x, middle + 2.5), DIM),
+                    Some(false) => p.head((x - 2.0, middle - side), (x + 2.5, middle), (x - 2.0, middle + side), DIM),
+                    None => {}
+                }
             }
             Item::More(many, _) => {
                 let wide = rect(r.x - 8.0, r.y, r.w + 16.0, r.h);

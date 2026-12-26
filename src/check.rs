@@ -14,13 +14,14 @@ use crate::draw::gpu::Paper;
 use crate::draw::paint::Painter;
 use crate::map::data::Since;
 use crate::map::world::World;
+use crate::places::MAY;
 use crate::problems::compiler;
 use crate::problems::said::{Checked, Hint, Level, Moment, Problem, Spot};
 use crate::read::links::Reader;
 use crate::reader::{self, News, Order, Project};
 use crate::side::doc::Item;
 use crate::side::panel::Panel;
-use crate::ui::{Act, Leaf};
+use crate::ui::{Act, Leaf, Sharing};
 use crate::view::layout::{Id, Plan, What};
 use crate::view::question::{Ask, Mode};
 
@@ -33,7 +34,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
     let mut painter = Painter::new(Fonts::new()?);
     let wide = painter.wide(Font::Code, 13.0, "M");
     let (tell, news) = channel();
-    let mut t = Test { desk: Desk::new(wide, careful, false), spare: App::new(wide, None), painter, paper: None, w: 1600.0, h: 949.0, scale: 1.0, now: 0.0, mouse: (0.0, 0.0), held: Held::default(), news, tell };
+    let mut t = Test { desk: Desk::new(wide, careful, false), spare: App::new(wide, None, None), painter, paper: None, w: 1600.0, h: 949.0, scale: 1.0, now: 0.0, mouse: (0.0, 0.0), held: Held::default(), news, tell };
     for folder in folders { t.desk.open(folder); }
     t.paint();
     for line in std::io::stdin().lock().lines() {
@@ -76,6 +77,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             }
             // what's selected, and where the map is
             "where" => { let v = &t.app().view; println!("{} at {:.1} {:.1}, zoom {:.4}", v.selected.map_or("nothing", |id| v.plan.key(id)), v.camera.x, v.camera.y, v.camera.zoom); }
+            "boxes" => { t.app().act(Act::Boxes(match rest { "share" => Sharing::Share, "follow" => Sharing::Follow, _ => Sharing::Stop })); t.settle(); println!("{}", t.app().at_top()); }
             "notes" => print!("{}", t.app().say_notes()),
             "quit" => { t.desk.quit(); t.settle(); println!("{}, {} tabs", if t.desk.close { "closes" } else { "asks first" }, t.desk.tabs.len()); t.desk.close = false; }
             "say" => println!("{}", t.said()),
@@ -108,7 +110,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             // until the compiler is done, and then what it said and where that is on the map
             "compiler" => { t.hear(|t| t.app().checking() || !t.app().heard())?; print!("{}", t.app().say_problems()); }
             "problem" => { t.app().act(Act::Problem(rest != "back")); t.settle(); }
-            "page" => { t.app().act(Act::Leaf(match rest { "problems" => Leaf::Problems, "changes" => Leaf::Changes, "notes" => Leaf::Notes, "help" => Leaf::Help, _ => Leaf::Project })); t.settle(); }
+            "page" => { t.app().act(Act::Leaf(match rest { "problems" => Leaf::Problems, "changes" => Leaf::Changes, "notes" => Leaf::Notes, "help" => Leaf::Help, "folders" => Leaf::Folders, _ => Leaf::Overview })); t.settle(); }
             // half an evening later, without the evening
             "look" => t.app().act(Act::Looked(rest != "back")),
             "since" => t.app().act(Act::Since(match rest { "commit" => Since::Commit, "main" => Since::Main, "looked" => Since::Looked, rev => Since::At(rev.into(), rev.into()) })),
@@ -157,7 +159,6 @@ fn made_up(map: &crate::map::data::Map, next: &mut impl FnMut(usize) -> usize) -
     Checked { ran: next(5) > 0, trouble: ["", "", "no Cargo.toml"][next(3)].into(), list, left: vec!["one".into()] }
 }
 
-const MAY: &str = ".strata-may-write-here"; // a copy that's only there to be changed
 
 // Changes a copy of a project again and again, and keeps up with it. Each time the map has to be exactly the one you'd get by
 // reading all of it from the beginning. And code that's broken may not take a box away
@@ -500,6 +501,7 @@ fn items(list: &[Item], out: &mut String) {
             Item::Place { text, copied, .. } => { out.push_str(text); out.push_str(if *copied { "copied" } else { "copy" }); }
             Item::Code(lines) => for (_, line) in lines { out.push_str(line); },
             Item::Fold { row, inner, .. } => { words(row, out); items(inner, out); }
+            Item::Branch { row, deep, turn, here } => { out.push_str(&"  ".repeat(*deep)); out.push_str(match turn { Some((true, _)) => "v ", Some(_) => "> ", None => "  " }); if *here { out.push_str("* "); } words(row, out); }
             Item::More(many, _) => out.push_str(many),
             Item::Here => out.push_str("(here)"),
             Item::Keys(list) => for (key, what) in *list { out.push_str(key); out.push_str(what); },

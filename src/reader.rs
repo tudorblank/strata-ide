@@ -12,6 +12,7 @@ use crate::git::{self, Changes, Past, Texts};
 use crate::changes::looked::Looked;
 use crate::map::data::{Choices, Map, Since};
 use crate::map::world::World;
+use crate::places;
 use crate::problems::compiler::{Compiler, Heard};
 use crate::problems::said::Checked;
 use crate::read::build;
@@ -42,6 +43,7 @@ pub enum News {
     Checking, // the compiler looks at it
     Checked(Box<Checked>),
     Explained(String, String), // an error, and the compiler's page about it
+    Notes, // something is different in the project's `.strata`. That's not code, so nothing is read again
 }
 
 // what the window wants from it
@@ -110,7 +112,7 @@ fn alone<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> { thread::scope(
 // Reads it, and then keeps up with it by itself. A project you don't look at only says that it's behind, and catches up when you
 // come back. `tell`: false when nobody listens anymore
 pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> bool + Clone + Send + 'static) {
-    let mut it = Watch { seen: Seen::of(&project.root), compiler: Compiler::new(project.reader.careful()), project, tell, front: true, since: Instant::now(), behind: false, unchecked: true };
+    let mut it = Watch { seen: Seen::of(&project.root), compiler: Compiler::new(project.reader.careful()), project, tell, front: true, since: Instant::now(), behind: false, unchecked: true, notes: (0, 0) };
     let mut next = Some(Order::Read);
     loop {
         it.check();
@@ -119,7 +121,7 @@ pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> 
             None => match orders.recv_timeout(it.pause()) {
                 Ok(order) => { next = Some(order); continue }
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => if it.seen.touched(&it.project.root) { it.saved() } else { it.nothing_new(orders, &mut next) },
+                Err(RecvTimeoutError::Timeout) => if it.noted() { Some(News::Notes) } else if it.seen.touched(&it.project.root) { it.saved() } else { it.nothing_new(orders, &mut next) },
             },
         };
         let Some(news) = news else { continue };
@@ -137,6 +139,7 @@ struct Watch<T> {
     behind: bool, // the files are newer than the map
     compiler: Compiler, // it works next to all this, and nothing here waits for it
     unchecked: bool, // it hasn't looked at this code yet
+    notes: (u64, u64), // how `.strata` looks from outside: the last time, and when we said so
 }
 
 impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
@@ -200,6 +203,21 @@ impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
             Ok(()) => Some(News::Sure),
             Err(why) => { self.project.forget(); Some(News::Problem(why)) } // the next time from the beginning
         }
+    }
+
+    // Somebody else's notes. Git writes one file after the other, so only when it's the same twice
+    fn noted(&mut self) -> bool {
+        let mut hash = DefaultHasher::new();
+        let home = places::shared(&self.project.root);
+        for folder in [home.join("notes"), home] {
+            let mut list: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
+            list.sort();
+            for file in list { stamp(&file, &mut hash); }
+        }
+        let now = hash.finish();
+        let (last, told) = self.notes;
+        self.notes = (now, if now == last { now } else { told });
+        now == last && now != told
     }
 
     // something looks different from outside

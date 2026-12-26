@@ -76,10 +76,16 @@ pub struct Memory {
 // what's in a box, in the units of that box
 #[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Own { header: f64, spots: HashMap<String, Spot> }
+pub struct Own { pub header: f64, spots: HashMap<String, Spot> }
 #[derive(Default, Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Spot { x: f64, y: f64, w: f64, h: f64, k: f64 }
+
+impl Own {
+    // x, y, width, height and scale of everything in it
+    pub fn rows(&self) -> impl Iterator<Item = (&str, [f64; 5])> { self.spots.iter().map(|(key, s)| (key.as_str(), [s.x, s.y, s.w, s.h, s.k])) }
+    pub fn set(&mut self, key: &str, [x, y, w, h, k]: [f64; 5]) { self.spots.insert(key.into(), Spot { x, y, w, h, k }); }
+}
 
 impl Memory {
     // it comes from a file, and anything can be in a file

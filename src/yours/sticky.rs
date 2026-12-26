@@ -4,12 +4,14 @@ use crate::draw::fonts::Font;
 use crate::draw::paint::{color, Color, Painter, Rect, rect, Side};
 use crate::ui::{Act, Edge, Point, Zones};
 use crate::view::layout::{Id, Plan, What};
+use crate::yours::shared::short;
 
 // Your own notes on the map. A note sticks to a box: when that moves, the note goes along
 
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Note {
+    pub id: String, // the name of its file in the project
     pub text: String,
     pub on: Vec<String>, // the box it's on, and everything around that one: is it gone? Then the next one
     pub x: f64, pub y: f64, // from the corner of that box, in its units
@@ -44,7 +46,11 @@ impl Note {
         if !(self.k > 1e-6 && self.k < 1e6) { self.k = 1.0; }
         if !(100.0..2000.0).contains(&self.wide) { self.wide = WIDE; }
         if !(0.0..1e5).contains(&self.high) { self.high = 0.0; }
+        self.text.retain(|c| !c.is_control() || c == '\n' || c == '\t');
+        self.shorten();
     }
+    // it's the same in a file and on the map
+    pub fn shorten(&mut self) { for n in [&mut self.x, &mut self.y, &mut self.k, &mut self.wide, &mut self.high] { *n = short(*n); } }
 
     pub fn spot(&self, plan: &Plan, number: usize) -> Spot {
         let found = self.on.iter().enumerate().find_map(|(i, key)| Some((i, plan.find(key)?)));

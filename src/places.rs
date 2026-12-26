@@ -57,6 +57,12 @@ fn set_aside(work: &Path, unused: Duration) -> Vec<PathBuf> {
     old
 }
 
+#[cfg_attr(not(feature = "check"), allow(dead_code))]
+pub const MAY: &str = ".strata-may-write-here"; // in a copy of a project that's only there to be changed
+
+// What you make in a project, and others can see. All that Strata ever writes in there: see yours/shared.rs
+pub fn shared(root: &Path) -> PathBuf { root.join(".strata") }
+
 // Writes a file of Strata's own. Next to it first, so it's never half a file. And it's really on the disk before it takes the
 // place of the old one: or else a computer that stops right then leaves an empty file, without your notes
 pub fn keep(file: &Path, text: &str) -> std::io::Result<()> { keep_bytes(file, text.as_bytes()) }

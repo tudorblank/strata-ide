@@ -1,6 +1,6 @@
 use super::*;
 
-// the Project page, and what a project says about itself
+// the Overview page, and what a project says about itself
 
 impl Panel<'_> {
     pub(super) fn intro(&self) -> Items {
@@ -27,8 +27,6 @@ impl Panel<'_> {
         }
         let begin = self.begin();
         if !begin.is_empty() { items.push(head("Start here", None, DIM)); items.extend(begin); }
-        items.push(head("Folders", Some(plan.folders.len()), DIM));
-        items.extend(long(plan.folders.clone(), 12, |f| vec![self.link_to(f, &plan.boxes[f].name, count(plan.boxes[f].children.len(), "file"))]));
         if !map.tours.is_empty() {
             items.push(head("Tours", Some(map.tours.len()), DIM));
             items.extend(map.tours.iter().enumerate().map(|(i, t)| Item::Row(Row::new(vec![plain(&t.name)], count(t.steps.len(), "stop"), Act::Tour(i)))));

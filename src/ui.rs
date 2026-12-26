@@ -56,6 +56,9 @@ pub enum Act {
     Leaf(Leaf), // another page of the side bar
     Moving, // drag boxes instead of the map, or not anymore
     LetGo(Id), // what you moved in here goes back
+    Boxes(Sharing),
+    File(Id), // go there from the Folders page, and that stays open
+    Folder(String, bool), // open or close it on that page
     Undo(bool), // what you did to boxes and notes. Or do it after all
     Save,
     NewNote,
@@ -75,7 +78,11 @@ pub enum Act {
 
 // the pages of the side bar
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Leaf { #[default] Here, Project, Problems, Changes, Notes, Help }
+pub enum Leaf { #[default] Here, Overview, Folders, Problems, Changes, Notes, Help }
+
+// where your boxes are, for others
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sharing { Share, Follow, Stop }
 
 // what can be scrolled
 #[derive(Clone, Copy, PartialEq, Debug)]

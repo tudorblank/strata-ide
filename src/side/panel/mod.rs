@@ -1,5 +1,7 @@
 mod answers;
 mod changes;
+mod folders;
+pub use folders::fold_name;
 mod problems;
 mod project;
 mod selected;
@@ -15,16 +17,16 @@ use crate::map::graph::Step;
 use crate::map::intro::Part;
 use crate::problems::said::{At, Checked, Level, Moment, Problem};
 use crate::side::doc::{code_title, dim, head, Item, plain, Row, span, Span, text, title, Tool};
-use crate::ui::{Act, Leaf, Point};
+use crate::ui::{Act, Leaf, Point, Sharing};
 use crate::view::View;
 use crate::view::ask::{Data, is_change, Near, Words};
 use crate::view::layout::{Id, What};
 use crate::view::question::{Ask, Mode};
-use crate::yours::sticky::Note;
+use crate::yours::Yours;
 
 // the right side: what's selected, and everything one step away from it
 
-pub struct Panel<'a> { pub view: &'a View, pub tests: bool, pub pinned: &'a dyn Fn(usize) -> bool, pub places: Vec<(Id, Option<usize>)>, pub page: Option<(usize, usize)>, pub leaf: Leaf, pub checked: &'a Checked, pub checking: bool, pub explained: &'a HashMap<String, Option<Vec<Part>>>, pub notes: &'a [Note], pub pending: bool, pub file: String }
+pub struct Panel<'a> { pub view: &'a View, pub tests: bool, pub pinned: &'a dyn Fn(usize) -> bool, pub places: Vec<(Id, Option<usize>)>, pub page: Option<(usize, usize)>, pub leaf: Leaf, pub checked: &'a Checked, pub checking: bool, pub explained: &'a HashMap<String, Option<Vec<Part>>>, pub yours: &'a Yours }
 
 pub const SHARED: [&str; 5] = ["", "shared", "only looks", "can change it", "doesn’t keep it"];
 
@@ -40,6 +42,9 @@ const KEYS: [(&str, Keys); 4] = [
 // These start closed. What you open or close yourself stays that way
 const CLOSED: [&str; 16] = ["Commits that wrote it", "Tests that reach it", "Traits it has", "And in other places", "Also used by", "Constants and names", "Written by a macro", "Gives up here, and says so", "Switched off here", "Not on the map", "Notes to fix", "The map", "Only moved or renamed", "Only comments or layout", "Open to other folders", "Arrows that are gone"];
 pub fn starts_open(name: &str) -> bool { !CLOSED.contains(&name) }
+
+// .strata, in shop
+fn places_in(home: &std::path::Path) -> String { let name = |p: Option<&std::path::Path>| p.and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned(); format!("{}/{}", name(home.parent()), name(Some(home))) }
 
 type Items = Vec<Item>;
 pub type Marks<'a> = &'a dyn Fn(&Link) -> bool;
@@ -75,7 +80,8 @@ impl Panel<'_> {
         let selected = self.view.selected;
         match self.leaf {
             Leaf::Here => {}
-            Leaf::Project => return self.intro(),
+            Leaf::Overview => return self.intro(),
+            Leaf::Folders => return self.folders(),
             Leaf::Problems => return self.problems(),
             Leaf::Changes => return self.compared(),
             Leaf::Notes => return self.mine(),
@@ -91,7 +97,7 @@ impl Panel<'_> {
         // what you did to it yourself
         let mut own = self.wrong_in(id);
         let key = self.view.plan.key(id);
-        let notes: Vec<usize> = (0..self.notes.len()).filter(|&n| self.notes[n].on.first().is_some_and(|k| k == key)).collect();
+        let notes: Vec<usize> = (0..self.yours.notes().len()).filter(|&n| self.yours.notes()[n].on.first().is_some_and(|k| k == key)).collect();
         if !notes.is_empty() { own.push(head("Your notes", Some(notes.len()), DIM)); own.extend(notes.into_iter().map(|n| self.my_note(n, false))); }
         if self.view.plan.boxes[id].own { items.insert(items.iter().position(|i| matches!(i, Item::Head { .. })).unwrap_or(items.len()), wide("Put its boxes back in Strata’s order", Act::LetGo(id))); }
         let at = items.iter().position(|i| matches!(i, Item::Head { .. })).unwrap_or(items.len());
@@ -100,7 +106,7 @@ impl Panel<'_> {
     }
 
     fn my_note(&self, number: usize, place: bool) -> Item {
-        let note = &self.notes[number];
+        let note = &self.yours.notes()[number];
         let spot = note.spot(&self.view.plan, number);
         let small = if !place { String::new() } else if spot.lost { "its code is gone, or hidden".into() } else { spot.on.map_or(String::new(), |id| self.name(id)) };
         Item::Row(Row { tip: note.text.clone(), ..Row::new(vec![span("■  ", Font::Ui, 13.0, note.paper()), plain(note.first())], small, Act::NoteGo(number)) })
@@ -109,15 +115,25 @@ impl Panel<'_> {
     fn mine(&self) -> Items {
         let mut items = vec![title("Your notes"), wide("New note", Act::NewNote)];
         items.push(note("N puts one where the mouse is. It sticks to the box below it. Drag it anywhere, and click it to write."));
-        if !self.notes.is_empty() {
-            items.push(head("On the map", Some(self.notes.len()), DIM));
-            items.extend(long((0..self.notes.len()).collect(), 60, |n| vec![self.my_note(n, true)]));
+        if !self.yours.notes().is_empty() {
+            items.push(head("On the map", Some(self.yours.notes().len()), DIM));
+            items.extend(long((0..self.yours.notes().len()).collect(), 60, |n| vec![self.my_note(n, true)]));
         }
-        items.push(head("Your Strata project", None, DIM));
-        items.push(if self.pending { text(vec![span("●  ", Font::Ui, 13.0, BRIGHT), plain("There’s something you haven’t saved yet.")]) } else { text(vec![plain("Everything is saved.")]) });
-        items.push(note("In it are your notes and the boxes you moved. It’s back the next time you open this code. What you kept open and what you’ve read saves itself."));
-        if !self.file.is_empty() { items.push(Item::Text { spans: vec![dim("It’s in "), dim(&self.file), dim(". Copy that file to keep it safe. Nothing is written in the project itself.")], above: 8.0, note: false, tip: String::new() }); }
-        if self.pending { items.push(wide("Save (Ctrl S)", Act::Save)); }
+        if self.yours.odd() > 0 { items.push(note(format!("{} in this project can’t be read by this Strata. Maybe a newer one wrote it. It’s left alone.", count(self.yours.odd(), "note")))); }
+        items.push(head("Saving", None, DIM));
+        items.push(if self.yours.pending() { text(vec![span("●  ", Font::Ui, 13.0, BRIGHT), plain("There’s something you haven’t saved yet.")]) } else { text(vec![plain("Everything is saved.")]) });
+        if self.yours.pending() { items.push(wide("Save (Ctrl S)", Act::Save)); }
+        if let Some(home) = self.yours.home() {
+            items.push(Item::Text { spans: vec![dim("Notes are saved in the project, in "), plain(places_in(&home)), dim(". Everybody who has the project sees them. With git that’s after you commit that folder.")], above: 8.0, note: false, tip: home.display().to_string() });
+        }
+        items.push(head("Where your boxes are", None, DIM));
+        items.push(note("The boxes you moved are for you alone, until you share them. Then everybody who didn’t move any sees them like you do."));
+        if self.yours.shares() {
+            items.push(say(if self.yours.follows() { "Your boxes are where the project has them." } else { "The project has them in another place than you." }));
+            if !self.yours.follows() { items.push(wide("Put mine where the project has them", Act::Boxes(Sharing::Follow))); if self.yours.moved_any() { items.push(wide("Share mine instead", Act::Boxes(Sharing::Share))); } }
+            items.push(wide("Stop sharing them", Act::Boxes(Sharing::Stop)));
+        } else if self.yours.moved_any() { items.push(wide("Share where my boxes are", Act::Boxes(Sharing::Share))); }
+        if !self.yours.place().is_empty() { items.push(Item::Text { spans: vec![dim("What’s only yours is in "), dim(self.yours.place())], above: 12.0, note: false, tip: String::new() }); }
         items
     }
 
