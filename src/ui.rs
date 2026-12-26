@@ -1,23 +1,15 @@
 use std::path::PathBuf;
 
-use crate::ask::{Key, Mode};
-use crate::changes::Since;
-use crate::fonts::Font;
-use crate::layout::Id;
-use crate::paint::{color, rect, Color, Painter, Rect};
+use crate::draw::fonts::Font;
+use crate::draw::ink::{ACCENT, HOVER};
+use crate::draw::paint::{color, Color, Painter, Rect, rect};
+use crate::map::data::Since;
+use crate::view::layout::Id;
+use crate::view::question::{Key, Mode};
 
-// what's shared by everything around the map: colors, what a click does, and the places you can click
+// what's shared by everything around the map: what a click does, and the places you can click
 
-pub const PANEL: Color = color(0x161616);
-pub const RAISED: Color = color(0x202020);
-pub const HOVER: Color = color(0x2B2B2B);
-pub const EDGE: Color = color(0x2B2B2B);
-pub const TEXT: Color = color(0xDBDBDB);
-pub const DIM: Color = color(0x9B9B9B);
-pub const FAINT: Color = color(0x8A8A8A);
-pub const BRIGHT: Color = color(0xF0F0F0);
-pub const ACCENT: Color = color(0x8CB4F5);
-pub const DARK: Color = color(0x0E0E0E);
+
 
 // a side of something, or a corner: -1 is left or top, 1 is right or bottom
 pub type Edge = (i8, i8);
@@ -72,7 +64,7 @@ pub enum Act {
     NoteOff(usize),
     NoteInk(usize, usize),
     NoteSize(usize, Edge), // drag this side or corner of it
-    // of the tabs, see desk.rs
+    // of the tabs, see app/desk.rs
     Pick, // choose a folder
     Enter(PathBuf), // open this one
     Tab(u64),

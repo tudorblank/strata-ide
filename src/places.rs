@@ -1,6 +1,9 @@
 use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 // Files and folders are written differently on every system. In Strata a path of the project always has `/`, and only
 // this file knows about the rest
@@ -15,12 +18,56 @@ pub fn home() -> PathBuf {
     own.unwrap_or_else(std::env::temp_dir).join("strata")
 }
 
-// writes a file of Strata's own. Next to it first, so it's never half a file
-pub fn keep(file: &Path, text: &str) -> std::io::Result<()> {
+// Where cargo and rust-analyzer write what they work out about a project: one folder for each, and never in the project itself.
+// Often half a GB, and it can always be made again
+pub fn work_folder(root: &Path) -> std::io::Result<PathBuf> {
+    // two projects can have the same name
+    let mut hash = DefaultHasher::new();
+    root.hash(&mut hash);
+    let folder = work().join(format!("{}-{:x}", root.file_name().unwrap_or_default().display(), hash.finish()));
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(folder.join(USED), root.as_os_str().as_encoded_bytes())?;
+    Ok(folder)
+}
+fn work() -> PathBuf { home().join("target/read") }
+const USED: &str = "used"; // written each time somebody needs that folder
+
+// Away with those nobody needed for so long. Call it before a project opens: they get another name right away, so nobody begins to use
+// one that's half gone. Removing them takes longer, and gives back what does that
+pub fn clean_work(unused: Duration) -> impl FnOnce() + Send + 'static {
+    let old = set_aside(&work(), unused);
+    move || for folder in old { if let Err(why) = std::fs::remove_dir_all(&folder) { eprintln!("can't remove {}: {why}", folder.display()); } }
+}
+const ASIDE: &str = ".old";
+
+fn set_aside(work: &Path, unused: Duration) -> Vec<PathBuf> {
+    let mut old = Vec::new();
+    for folder in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        // only what's ours: a real folder, with a name like shop-1f3a. Or shop-1f3a.old, when it stopped halfway the last time
+        let (path, name) = (folder.path(), folder.file_name());
+        let Some(name) = name.to_str().filter(|_| folder.file_type().is_ok_and(|t| t.is_dir())) else { continue };
+        let first = name.strip_suffix(ASIDE);
+        if !first.unwrap_or(name).rsplit_once('-').is_some_and(|(_, end)| u64::from_str_radix(end, 16).is_ok()) { continue }
+        if first.is_some() { old.push(path); continue }
+        let used = path.join(USED).metadata().or_else(|_| folder.metadata()).and_then(|about| about.modified());
+        if !used.is_ok_and(|when| when.elapsed().is_ok_and(|ago| ago > unused)) { continue }
+        let aside = work.join(format!("{name}{ASIDE}"));
+        if std::fs::rename(&path, &aside).is_ok() { old.push(aside); } // it can't? Then it's in use, or the next time
+    }
+    old
+}
+
+// Writes a file of Strata's own. Next to it first, so it's never half a file. And it's really on the disk before it takes the
+// place of the old one: or else a computer that stops right then leaves an empty file, without your notes
+pub fn keep(file: &Path, text: &str) -> std::io::Result<()> { keep_bytes(file, text.as_bytes()) }
+pub fn keep_bytes(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = file.parent() { std::fs::create_dir_all(folder)?; }
     let mut new = file.as_os_str().to_owned();
     new.push(".new");
-    std::fs::write(&new, text)?;
+    let mut to = std::fs::File::create(&new)?;
+    to.write_all(bytes)?;
+    to.sync_all()?;
+    drop(to); // Windows doesn't rename a file that's open
     std::fs::rename(&new, file)
 }
 
@@ -88,18 +135,24 @@ pub fn program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path()).find_map(|folder| endings.iter().map(|e| folder.join(format!("{name}{e}"))).find(|p| p.is_file()))
 }
 
-// Cargo writes only here, and not in the project. `lock`: a copy of its Cargo.lock. Without that cargo makes one when it isn't there, or
-// when you just wrote a new library in Cargo.toml
-pub fn own_target(command: &mut Command, folder: &Path, lock: &Path) {
-    command.env("CARGO_TARGET_DIR", folder).env("CARGO_BUILD_BUILD_DIR", folder).env("CARGO_RESOLVER_LOCKFILE_PATH", lock);
+// For a program that is cargo, or starts it. It finds what it needs, and writes only in `folder`. `lock`: the project's Cargo.lock, if it has one.
+// Cargo gets a copy, or else it makes one in the project, or changes it when you just wrote a new library in Cargo.toml
+pub fn for_cargo(command: &mut Command, folder: &Path, lock: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let (copy, target) = (folder.join("Cargo.lock"), folder.join("target"));
+    // the project has none? Then cargo's own stays: choosing all versions again takes time
+    if lock.is_file() { std::fs::copy(lock, &copy)?; }
+    command.env("PATH", path()).env("CARGO_TARGET_DIR", &target).env("CARGO_BUILD_BUILD_DIR", &target).env("CARGO_RESOLVER_LOCKFILE_PATH", &copy);
+    own_group(command);
+    Ok(())
 }
 
-// Cargo starts other programs. This way they can all be stopped together. Windows does that by itself: cargo asks for it
-pub fn own_group(_command: &mut Command) {
+// It starts other programs. This way they can all be stopped together. Windows does that by itself: cargo asks for it
+fn own_group(_command: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(_command, 0);
 }
-// only for something that began with `own_group`
+// stops it, and what it started. Only for something that began with `for_cargo`
 pub fn end(process: &mut Child) {
     #[cfg(unix)]
     let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(process), rustix::process::Signal::KILL);
@@ -126,6 +179,21 @@ mod tests {
         assert_eq!(within(root, &root.join("src").join("cart.rs")).as_deref(), Some("src/cart.rs"));
         assert_eq!(within(root, root).as_deref(), Some(""));
         assert_eq!(within(root, Path::new("other/a.rs")), None);
+    }
+
+    #[test]
+    fn cleans_up_only_what_is_old_and_ours() {
+        let work = std::env::temp_dir().join(format!("strata-work-{}", std::process::id()));
+        for name in ["shop-1f3a", "new-shop-2b", "notes", "my-stuff"] { std::fs::create_dir_all(work.join(name).join("target")).unwrap(); }
+        std::fs::write(work.join("a-1f"), "a file").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        std::fs::write(work.join("new-shop-2b").join(USED), "/new/shop").unwrap();
+        std::fs::create_dir(work.join("half-3c.old")).unwrap();
+        let mut old: Vec<_> = set_aside(&work, Duration::from_millis(300)).into_iter().map(|f| f.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        old.sort();
+        assert_eq!(old, ["half-3c.old", "shop-1f3a.old"]);
+        assert!(!work.join("shop-1f3a").exists() && ["new-shop-2b", "notes", "my-stuff", "a-1f"].iter().all(|n| work.join(n).exists()));
+        std::fs::remove_dir_all(&work).unwrap();
     }
 
     // on Windows the letter of a disk can be written small, and what rust-analyzer says still has to fit

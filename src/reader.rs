@@ -2,27 +2,25 @@ use std::collections::hash_map::DefaultHasher;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::changes::{self, Changes, Past, Since, Texts};
-use crate::compare;
-use crate::compiler::Compiler;
-use crate::data::{Choices, Map};
-use crate::files::SETUP;
-use crate::links::Reader;
-use crate::looked::Looked;
-use crate::map;
-use crate::notes::Notes;
-use crate::places;
-use crate::problems::Checked;
-use crate::shelf::Shelf;
-use crate::world::World;
+use crate::changes::compare;
+use crate::git::{self, Changes, Past, Texts};
+use crate::changes::looked::Looked;
+use crate::map::data::{Choices, Map, Since};
+use crate::map::world::World;
+use crate::problems::compiler::{Compiler, Heard};
+use crate::problems::said::Checked;
+use crate::read::build;
+use crate::read::files::SETUP;
+use crate::read::links::Reader;
+use crate::read::notes::Notes;
+use crate::read::shelf::Shelf;
 
-// Reads a project when it's opened, and keeps up with it after that. And what only the computer can do: open your editor
+// Reads a project when it's opened, and keeps up with it after that
 
 const LOOK: Duration = Duration::from_millis(250); // how often we look for saved files. That takes 2 ms with 800 of them
 const LOOK_AWAY: Duration = Duration::from_secs(1); // in a project you don't see
@@ -30,12 +28,6 @@ const QUIET: Duration = Duration::from_millis(60); // nothing is saved for so lo
 const PATIENCE: Duration = Duration::from_secs(5); // it never stops? Then we don't wait for it
 const REST: Duration = Duration::from_secs(300); // nobody looked at it for so long: rust-analyzer can close
 const MANY: usize = 1000; // files
-
-// what can open a file at a line, first one found
-const EDITORS: [(&str, &str); 7] = [
-    ("code", "code -g {file}:{line}"), ("codium", "codium -g {file}:{line}"), ("zed", "zed {file}:{line}"), ("zeditor", "zeditor {file}:{line}"),
-    ("rustrover", "rustrover --line {line} {file}"), ("subl", "subl {file}:{line}"), ("kate", "kate -l {line} {file}"),
-];
 
 pub enum News {
     Reading(String),
@@ -72,7 +64,7 @@ impl Project {
     pub fn read(&mut self) -> Result<World, String> {
         let (root, shelf, reader) = (self.root.as_path(), &mut self.shelf, &mut self.reader);
         if !root.is_dir() { return Err(format!("{} isn’t there anymore", root.display())) }
-        let (map, texts) = alone(|| map::build(root, shelf, reader)).unwrap_or_else(|| Err("Strata made a mistake here. That's a bug, and it's not your code".into()))?;
+        let (map, texts) = alone(|| build::build(root, shelf, reader)).unwrap_or_else(|| Err("Strata made a mistake here. That's a bug, and it's not your code".into()))?;
         (self.last, self.wrong) = (Some((map, Arc::new(texts))), false);
         self.compare()
     }
@@ -88,14 +80,14 @@ impl Project {
             let mut map = map.clone();
             let uses = compare::uses(&map);
             if looked.last().is_none() { looked.look(texts, &uses); } // the first time: from here on we know
-            if let Some(commit) = changes::clean(root, texts) { looked.at(commit, &uses); }
+            if let Some(commit) = git::clean(root, texts) { looked.at(commit, &uses); }
             let last = looked.last().filter(|_| *since == Since::Looked);
             let found = match last { Some(last) => Changes::from(root, &last.files, texts), None => Changes::read(root, since, texts) };
             compare::compare(&mut map, &found, texts);
             if !found.files.is_empty() { map.paths = compare::paths(&map, last.map(|l| &l.uses).or_else(|| found.commit.as_ref().and_then(|c| looked.uses(c)))); }
             map.choices = Choices {
-                since: if found.trouble.is_empty() { since.clone() } else { Since::Commit }, git: found.commit.is_some() || changes::diary(root).is_some(),
-                main: changes::main(root).map(|m| m.0), looked: looked.last().map(|l| l.when), undo: looked.before().map(|l| l.when), trouble: found.trouble, hidden: found.hidden,
+                since: if found.trouble.is_empty() { since.clone() } else { Since::Commit }, git: found.commit.is_some() || git::diary(root).is_some(),
+                main: git::main(root).map(|m| m.0), looked: looked.last().map(|l| l.when), undo: looked.before().map(|l| l.when), trouble: found.trouble, hidden: found.hidden,
             };
             World::new(map.with_saved_lines().checked())
         }).ok_or("Strata made a mistake while it compared the two versions. That's a bug, and it's not your code".into())
@@ -117,91 +109,124 @@ fn alone<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> { thread::scope(
 
 // Reads it, and then keeps up with it by itself. A project you don't look at only says that it's behind, and catches up when you
 // come back. `tell`: false when nobody listens anymore
-pub fn watch(mut project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> bool + Clone + Send + 'static) {
-    let mut seen = Seen::of(&project.root); // the files, as they were just before we read them
-    let (mut front, mut since, mut behind) = (true, Instant::now(), false);
+pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> bool + Clone + Send + 'static) {
+    let mut it = Watch { seen: Seen::of(&project.root), compiler: Compiler::new(project.reader.careful()), project, tell, front: true, since: Instant::now(), behind: false, unchecked: true };
     let mut next = Some(Order::Read);
-    // The compiler works next to all this, and nothing here waits for it
-    let (mut compiler, mut unchecked) = (Compiler::new(project.reader.careful()), true);
     loop {
-        if unchecked && front && let Some((map, _)) = &project.last {
-            unchecked = false;
-            compiler.start(&map.name, &project.root, project.reader.lock(), tell.clone());
-        }
-        let answer = match next.take() {
-            // from the beginning, as if you had just opened it
-            Some(Order::Read) => {
-                project.forget();
-                compiler.stop();
-                (seen, behind, unchecked) = (Seen::of(&project.root), false, true);
-                let words = if seen.files > MANY { format!("Reading {} files. This can take minutes. One part of the project is faster", seen.files) } else { "Reading the code…".into() };
-                if !tell(News::Reading(words)) { return }
-                read(&mut project, "read")
-            }
-            Some(Order::Front(yes)) => {
-                (front, since) = (yes, Instant::now());
-                if !front || !behind { continue }
-                seen.wait(&project.root);
-                (seen, behind, unchecked) = (Seen::of(&project.root), false, true);
-                if !tell(News::Updating) { return }
-                read(&mut project, "updated")
-            }
-            // which commits wrote these lines. Git needs a moment
-            Some(Order::Story(file, first, last)) => {
-                let Some((map, texts)) = &project.last else { continue };
-                // the lines you see are those of the file. What we have can be a bit older
-                let shown = |line: usize| map.files.iter().find(|f| f.path == file).and_then(|f| f.late.as_ref()).map_or(line, |l| l.shown(line.saturating_sub(1)) + 1);
-                let (root, texts, tell, from, to) = (project.root.clone(), texts.clone(), tell.clone(), shown(first), shown(last));
-                thread::spawn(move || { let list = changes::story(&root, &file, texts.get(&file).map_or("", String::as_str), from, to); tell(News::Story((file, first, last), list)) });
-                continue;
-            }
-            Some(order) => { project.order(order); match project.compare() { Ok(world) => News::Compared(Box::new(world)), Err(_) => continue } } // not read yet: then it counts when it is
-            None => match orders.recv_timeout(if !front { LOOK_AWAY } else if project.sure() { LOOK } else { Duration::ZERO }) {
+        it.check();
+        let news = match next.take() {
+            Some(order) => it.obey(order),
+            None => match orders.recv_timeout(it.pause()) {
                 Ok(order) => { next = Some(order); continue }
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => {
-                    if !front && since.elapsed() > REST { project.reader.rest(); }
-                    if !seen.touched(&project.root) {
-                        if project.sure() || !front { continue }
-                        // now what we weren't sure about, until something else is more important
-                        let (root, asked) = (project.root.clone(), RefCell::new(None));
-                        let done = project.settle(|| {
-                            if let Ok(order) = orders.try_recv() { *asked.borrow_mut() = Some(order); }
-                            asked.borrow().is_none() && !seen.touched(&root)
-                        });
-                        next = asked.into_inner();
-                        match done {
-                            Ok(()) if !project.sure() => continue,
-                            Ok(()) if project.wrong => read(&mut project, "checked"),
-                            Ok(()) => News::Sure,
-                            Err(why) => { project.forget(); News::Problem(why) } // the next time from the beginning
-                        }
-                    } else {
-                        seen.wait(&project.root);
-                        let now = Seen::of(&project.root);
-                        let (code, commit) = (now.code != seen.code, now.head != seen.head);
-                        if !front {
-                            // `seen` stays what we read: you can also change it back
-                            seen.outside = now.outside;
-                            if behind == (code || commit) { continue }
-                            behind = !behind;
-                            News::Changed(behind)
-                        } else {
-                            seen = now;
-                            // only saved again, or changed back
-                            if !code && !commit { continue }
-                            if !code { match project.compare() { Ok(world) => News::Compared(Box::new(world)), Err(_) => continue } } else {
-                                if !tell(News::Updating) { return }
-                                compiler.stop(); // it's looking at the old code
-                                unchecked = true;
-                                read(&mut project, "updated")
-                            }
-                        }
-                    }
-                }
+                Err(RecvTimeoutError::Timeout) => if it.seen.touched(&it.project.root) { it.saved() } else { it.nothing_new(orders, &mut next) },
             },
         };
-        if !tell(answer) || !project.sure() && !tell(News::Updating) { return }
+        let Some(news) = news else { continue };
+        if !(it.tell)(news) || !it.project.sure() && !(it.tell)(News::Updating) { return }
+    }
+}
+
+// Each step gives back what there is to say. None: nothing, or nobody listens anymore, and then the orders stop too
+struct Watch<T> {
+    project: Project,
+    tell: T,
+    seen: Seen, // the files, as they were just before we read them
+    front: bool, // you're looking at it
+    since: Instant, // that's so since then
+    behind: bool, // the files are newer than the map
+    compiler: Compiler, // it works next to all this, and nothing here waits for it
+    unchecked: bool, // it hasn't looked at this code yet
+}
+
+impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
+    fn pause(&self) -> Duration { if !self.front { LOOK_AWAY } else if self.project.sure() { LOOK } else { Duration::ZERO } }
+
+    fn check(&mut self) {
+        if !self.unchecked || !self.front { return }
+        let Some((map, _)) = &self.project.last else { return };
+        self.unchecked = false;
+        let tell = self.tell.clone();
+        self.compiler.start(&map.name, &self.project.root, self.project.reader.lock(), move |heard| tell(match heard { Heard::Begins => News::Checking, Heard::Done(found) => News::Checked(found) }));
+    }
+
+    fn obey(&mut self, order: Order) -> Option<News> {
+        match order {
+            // from the beginning, as if you had just opened it
+            Order::Read => {
+                self.project.forget();
+                self.compiler.stop();
+                self.unchecked = true;
+                self.look();
+                let words = if self.seen.files > MANY { format!("Reading {} files. This can take minutes. One part of the project is faster", self.seen.files) } else { "Reading the code…".into() };
+                (self.tell)(News::Reading(words)).then(|| read(&mut self.project, "read"))
+            }
+            Order::Front(yes) => {
+                (self.front, self.since) = (yes, Instant::now());
+                if !yes || !self.behind { return None }
+                self.seen.wait(&self.project.root);
+                self.look();
+                self.update()
+            }
+            Order::Story(file, first, last) => { self.story(file, first, last); None }
+            // not read yet? Then it counts when it is
+            Order::Since(_) | Order::Looked | Order::NotLooked => { self.project.order(order); self.compare() }
+        }
+    }
+
+    // which commits wrote these lines. Git needs a moment
+    fn story(&self, file: String, first: usize, last: usize) {
+        let Some((map, texts)) = &self.project.last else { return };
+        // the lines you see are those of the file. What we have can be a bit older
+        let late = map.files.iter().find(|f| f.path == file).and_then(|f| f.late.as_ref());
+        let shown = |line: usize| late.map_or(line, |l| l.shown(line.saturating_sub(1)) + 1);
+        let (root, texts, tell, from, to) = (self.project.root.clone(), texts.clone(), self.tell.clone(), shown(first), shown(last));
+        thread::spawn(move || { let list = git::story(&root, &file, texts.get(&file).map_or("", String::as_str), from, to); tell(News::Story((file, first, last), list)) });
+    }
+
+    // The files are as we read them. Then there's time for the names we weren't sure about, until something else is more important
+    fn nothing_new(&mut self, orders: &Receiver<Order>, next: &mut Option<Order>) -> Option<News> {
+        if !self.front && self.since.elapsed() > REST { self.project.reader.rest(); }
+        if !self.front || self.project.sure() { return None }
+        let (root, asked) = (self.project.root.clone(), RefCell::new(None));
+        let done = self.project.settle(|| {
+            if let Ok(order) = orders.try_recv() { *asked.borrow_mut() = Some(order); }
+            asked.borrow().is_none() && !self.seen.touched(&root)
+        });
+        *next = asked.into_inner();
+        match done {
+            Ok(()) if !self.project.sure() => None,
+            Ok(()) if self.project.wrong => Some(read(&mut self.project, "checked")),
+            Ok(()) => Some(News::Sure),
+            Err(why) => { self.project.forget(); Some(News::Problem(why)) } // the next time from the beginning
+        }
+    }
+
+    // something looks different from outside
+    fn saved(&mut self) -> Option<News> {
+        self.seen.wait(&self.project.root);
+        let now = Seen::of(&self.project.root);
+        let (code, commit) = (now.code != self.seen.code, now.head != self.seen.head);
+        if !self.front {
+            // `seen` stays what we read: you can also change it back
+            self.seen.outside = now.outside;
+            if self.behind == (code || commit) { return None }
+            self.behind = !self.behind;
+            return Some(News::Changed(self.behind))
+        }
+        self.seen = now;
+        if code { return self.update() }
+        if commit { self.compare() } else { None } // only saved again, or changed back
+    }
+
+    // all of it is new for us, from here on
+    fn look(&mut self) { (self.seen, self.behind) = (Seen::of(&self.project.root), false); }
+    fn compare(&mut self) -> Option<News> { self.project.compare().ok().map(|world| News::Compared(Box::new(world))) }
+    fn update(&mut self) -> Option<News> {
+        if !(self.tell)(News::Updating) { return None }
+        self.compiler.stop(); // it's looking at the old code
+        self.unchecked = true;
+        Some(read(&mut self.project, "updated"))
     }
 }
 
@@ -218,12 +243,12 @@ struct Seen { outside: u64, code: u64, head: Option<String>, files: usize, diary
 
 impl Seen {
     fn of(root: &Path) -> Self {
-        let (files, diary) = (files(root), changes::diary(root));
+        let (files, diary) = (files(root), git::diary(root));
         // from outside first: whatever is saved from here on, we see the next time
         let outside = outside(&files, &diary);
         let mut code = DefaultHasher::new();
         for file in &files { (file, std::fs::read(file).ok()).hash(&mut code); }
-        Self { outside, code: code.finish(), head: changes::head(root), files: files.len(), diary, lock: changes::lock(root) }
+        Self { outside, code: code.finish(), head: git::head(root), files: files.len(), diary, lock: git::lock(root) }
     }
     // Looking inside takes longer, so only when it looks different from outside
     fn touched(&self, root: &Path) -> bool { outside(&files(root), &self.diary) != self.outside }
@@ -266,19 +291,4 @@ fn outside(files: &[PathBuf], diary: &Option<PathBuf>) -> u64 {
 fn stamp(path: &Path, hash: &mut DefaultHasher) {
     path.hash(hash);
     if let Ok(about) = path.metadata() { (about.len(), about.modified().ok()).hash(hash); }
-}
-
-pub fn find_editor() -> Option<String> { EDITORS.iter().find(|(name, _)| places::program(name).is_some()).map(|(_, command)| command.to_string()) }
-
-// Err: what to tell the user
-pub fn open_editor(editor: Option<&str>, root: &Path, file: &str, line: usize) -> Result<(), String> {
-    let command = editor.ok_or("No editor found. Start Strata with --editor \"code -g {file}:{line}\"")?;
-    let full = root.join(file).display().to_string();
-    // no shell in between, so a strange file name is only a strange file name
-    let mut words = command.split_whitespace().map(|w| w.replace("{file}", &full).replace("{line}", &line.to_string()));
-    let program = words.next().ok_or("--editor is empty")?;
-    let mut started = Command::new(places::program(&program).unwrap_or_else(|| program.clone().into())).args(words).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .map_err(|e| format!("Can't start {program}: {e}"))?;
-    thread::spawn(move || started.wait());
-    Ok(())
 }

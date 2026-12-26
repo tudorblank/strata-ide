@@ -157,7 +157,7 @@ A mark is only on a line that's still exactly the same as when the compiler look
 compiler has looked again, and the list says "changed since".
 
 It works in a folder of its own, with half of your processor, and stops when you save again. So your own `cargo build` never has to wait for it, but it
-does need disk space: 0.1 GB for mini-redis, 0.6 GB for tokio. It never goes online: is a library not on your computer yet, then it says so.
+does need disk space: 0.1 GB for mini-redis, 0.6 GB for tokio. It's in `target/read/`, and what a project left there goes away when you don't open it for 30 days. It never goes online: is a library not on your computer yet, then it says so.
 
 ## What changed
 
@@ -274,49 +274,24 @@ Is the folder Strata was built in gone, or on another computer? Then `notes/`, `
 
 ## What does what
 
-Reading a project:
+Each folder in `src/` is one job. Its `mod.rs` is the front door. This is also the order: a part only knows parts above it, never one below.
 
-    src/files.rs          finds the project's packages and files, and what they say about themselves
-    src/shelf.rs          has the last good text of each file, also when you're in the middle of typing
-    src/facts.rs          all that one text says by itself, worked out once
-    src/outline.rs        finds where every function, type and member starts and ends
-    src/rust_analyzer.rs  starts rust-analyzer and talks to it
-    src/links.rs          asks it what every name points to, again only where that can be different, and what's switched off, and why
-    src/intro.rs          what a project says about itself: titles, text, lists and examples
-    src/calls.rs          is a function called there or only named, and what runs first?
-    src/when.rs           what has to be true before a piece of code runs?
-    src/given.rs          where does a closure run, and who waits for a future?
-    src/uses.rs           is a member read, changed or made there?
-    src/holds.rs          does a member own what it has, share it or borrow it?
-    src/fails.rs          where can a function crash or give up?
-    src/compiler.rs       runs the compiler, and stops it when you save again
-    src/problems.rs       what it says, and where that is on the map
-    src/changes.rs        asks git which files are different, and which commits wrote a piece of code
-    src/compare.rs        which piece was which before, and what kind of change is it?
-    src/looked.rs         remembers how the project was when you last looked
-    src/notes.rs          reads your notes
-    src/data.rs           the map: everything we know about a project
-    src/map.rs            puts it together
-    src/reader.rs         reads a project, notices when it changes, and opens your editor
-    src/places.rs         files and folders on Linux, Windows and macOS
+    places.rs     files and folders on Linux, Windows and macOS, and starting and stopping cargo
+    map/          everything we know about a project, and who can lead to what. No files, no window
+    git.rs        asks git which files are different, and which commits wrote a piece of code
+    read/         from files to a map: finds them, asks rust-analyzer what every name points to, puts it together (`build.rs`)
+      syntax/     what the text of one file says by itself: when does it run, where can it stop, who owns what?
+    changes/      which piece was which before, what kind of change it is, and how it was when you last looked
+    problems/     runs the compiler (`compiler.rs`), and finds where on the map it is what it says (`said.rs`)
+    draw/         shapes, letters and colors, and how they get on the screen
+    view/         the map you see: where everything goes, the camera, boxes, arrows, and the questions you can ask
+    ui.rs         what you can click on, and what that does
+    yours/        what you make yourself: notes and moved boxes. The only one that changes them, undoes them and saves them
+    side/         the right side, the strip next to the map, the search and the small windows
+    reader.rs     keeps up with a project: reads it, notices when it changes, and starts the compiler
+    diff.rs, editor.rs   small helpers: which lines moved, and opening your editor
+    app/          connects all of it: the window, the tabs, and what a click or a key does
+    check.rs      the whole program without a window, for tests: `cargo run --features check -- PROJECT --check`
 
-Showing it:
-
-    src/world.rs, graph.rs   who can lead to what
-    src/layout.rs            decides where everything goes, and remembers it
-    src/view.rs              draws the map: camera, boxes, arrows
-    src/marks.rs             draws what the compiler says
-    src/code.rs              colors the code
-    src/ask.rs, strip.rs     the questions, and the strip next to the map
-    src/order.rs             in which order you read a change
-    src/panel.rs, doc.rs     the right side
-    src/sticky.rs            sticky notes, and typing in general
-    src/small.rs             search, tours, what you keep open, and the small window with code
-    src/app.rs               one project: what a click or a key does
-    src/desk.rs              the tabs and the start page
-    src/window.rs, ui.rs     the window, the mouse, the keys and the buttons
-    src/gpu.rs, paint.rs, fonts.rs, shapes.wgsl   shapes and letters, and how they get on the screen
-
-    src/check.rs    the whole program without a window, for tests: `cargo run --features check -- PROJECT --check`
-
-    research/       what other tools do, how people read code, and how Strata compares
+`tests/architecture.rs` has the list of who may know whom, and fails when a part knows more. Does something new need another part? Then
+that's a line in that list, so you decide it, and it doesn't just happen.

@@ -1,51 +1,25 @@
 mod app;
-mod ask;
-mod calls;
 mod changes;
 #[cfg(feature = "check")]
 mod check;
-mod code;
-mod compare;
-mod compiler;
-mod data;
-mod desk;
-mod doc;
-mod facts;
-mod fails;
-mod files;
-mod fonts;
-mod given;
-mod gpu;
-mod graph;
-mod holds;
-mod intro;
-mod layout;
-mod links;
-mod looked;
+mod diff;
+mod draw;
+mod editor;
+mod git;
 mod map;
-mod marks;
-mod notes;
-mod order;
-mod outline;
-mod paint;
-mod panel;
 mod places;
 mod problems;
+mod read;
 mod reader;
-mod rust_analyzer;
-mod shelf;
-mod small;
-mod sticky;
-mod strip;
+mod side;
 mod ui;
-mod uses;
 mod view;
-mod when;
-mod window;
-mod world;
+mod yours;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use crate::read::build;
 
 const HELP: &str = "strata [project folders] [--print] [--careful] [--editor \"code -g {file}:{line}\"]
   Without a folder it opens a window where you can choose one
@@ -73,8 +47,8 @@ fn main() -> ExitCode {
     #[cfg(feature = "check")]
     if checking { return match check::run(&folders, careful) { Ok(()) => ExitCode::SUCCESS, Err(why) => fail(&why) } }
     let done = if print {
-        desk::project(folders.first().map_or(Path::new("."), PathBuf::as_path)).and_then(|root| map::build(&root, &mut Default::default(), &mut links::Reader::new(careful, Default::default()))).map(|(map, _)| map::print(&map))
-    } else { window::run(&folders, editor, careful) };
+        app::desk::project(folders.first().map_or(Path::new("."), PathBuf::as_path)).and_then(|root| build::build(&root, &mut Default::default(), &mut read::links::Reader::new(careful, Default::default()))).map(|(map, _)| build::print(&map))
+    } else { app::window::run(&folders, editor, careful) };
     match done { Ok(()) => ExitCode::SUCCESS, Err(problem) => fail(&problem) }
 }
 

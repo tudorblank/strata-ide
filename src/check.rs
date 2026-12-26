@@ -5,23 +5,24 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crate::app::{App, Held, Press, Wish};
-use crate::ask::{Ask, Mode};
-use crate::changes::{self, Since};
-use crate::compiler;
-use crate::desk::{Button, Desk, BAR};
-use crate::doc::Item;
-use crate::fonts::{Font, Fonts};
-use crate::gpu::Paper;
-use crate::layout::{Id, Plan, What};
-use crate::links::Reader;
-use crate::looked::Looked;
-use crate::paint::Painter;
-use crate::panel::Panel;
-use crate::problems::{Checked, Hint, Level, Moment, Problem, Spot};
+use crate::app::desk::{Button, Desk, BAR};
+use crate::app::window::frame;
+use crate::git;
+use crate::changes::looked::Looked;
+use crate::draw::fonts::{Font, Fonts};
+use crate::draw::gpu::Paper;
+use crate::draw::paint::Painter;
+use crate::map::data::Since;
+use crate::map::world::World;
+use crate::problems::compiler;
+use crate::problems::said::{Checked, Hint, Level, Moment, Problem, Spot};
+use crate::read::links::Reader;
 use crate::reader::{self, News, Order, Project};
+use crate::side::doc::Item;
+use crate::side::panel::Panel;
 use crate::ui::{Act, Leaf};
-use crate::window::frame;
-use crate::world::World;
+use crate::view::layout::{Id, Plan, What};
+use crate::view::question::{Ask, Mode};
 
 // Only with `--features check`: the whole app without a window. It reads what to do from the input, one thing on each line,
 // and can save pictures and everything it says. Two versions can be compared that way
@@ -85,6 +86,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
                 let mut others = Vec::new();
                 let folders: Vec<PathBuf> = t.desk.tabs.iter().map(|tab| tab.root.clone()).chain(rest.split_whitespace().skip(2).map(PathBuf::from)).collect();
                 for folder in &folders { let mut other = Project::new(folder.clone(), Reader::default(), Looked::default(), Since::Commit); others.push(other.read()?.map); other.order(Order::Since(Since::At("HEAD~20".into(), "a while ago".into()))); others.push(other.compare()?.map); }
+                if others.is_empty() { return Err("no project is open: `open FOLDER` first".into()) }
                 t.random(n(0) as usize, n(1) as u64, &others, &folders)?;
             }
             // zooms all the way in and out again, and says how long a picture takes
@@ -133,7 +135,7 @@ fn key(words: &str) -> (Press, Held) {
 }
 
 // what a compiler could say, about any place at all: also lines that aren't there, and columns behind the end
-fn made_up(map: &crate::data::Map, next: &mut impl FnMut(usize) -> usize) -> Checked {
+fn made_up(map: &crate::map::data::Map, next: &mut impl FnMut(usize) -> usize) -> Checked {
     let moments = [None, None, Some(Moment::Start), Some(Moment::Trouble), Some(Moment::Needed)];
     let words = ["", "borrowed here", "ă 🦀 `x`", "a very long sentence about this place that goes on and on and says nothing that helps you understand what is wrong with it"];
     let mut list = Vec::new();
@@ -283,7 +285,7 @@ impl Test {
         for tab in &mut self.desk.tabs { tab.app.wishes.retain(|w| !matches!(w, Wish::Story { .. })); open += tab.app.wishes.iter().filter(|w| matches!(w, Wish::Since(_) | Wish::Looked(_))).count(); }
         for (_, root, wish) in self.desk.wishes() {
             match wish {
-                Wish::Past => { self.app().past(changes::past(&root)); self.settle(); }
+                Wish::Past => { self.app().past(git::past(&root)); self.settle(); }
                 Wish::Explain(code) => { let text = compiler::explain(&root, &code); self.app().news(News::Explained(code, text)); self.settle(); }
                 _ => {}
             }
@@ -305,7 +307,7 @@ impl Test {
         self.settle();
         Ok(())
     }
-    fn paint(&mut self) -> (bool, Vec<crate::gpu::Shape>) { frame(&mut self.desk, &mut self.painter, self.scale, self.w, self.h, self.now) }
+    fn paint(&mut self) -> (bool, Vec<crate::draw::gpu::Shape>) { frame(&mut self.desk, &mut self.painter, self.scale, self.w, self.h, self.now) }
     // until nothing moves
     fn settle(&mut self) { for _ in 0..200 { self.now += 16.0; if !self.paint().0 { break } } self.paint(); }
     fn to(&mut self, x: f64, y: f64) { self.mouse = (x, y); self.desk.moved(x, y); self.paint(); }
@@ -383,7 +385,7 @@ impl Test {
     }
 
     // someone who presses anything. It may not stop, and the map may not end up out of view
-    fn random(&mut self, times: usize, seed: u64, others: &[crate::data::Map], folders: &[PathBuf]) -> Result<(), String> {
+    fn random(&mut self, times: usize, seed: u64, others: &[crate::map::data::Map], folders: &[PathBuf]) -> Result<(), String> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move |most: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 20) as usize % most.max(1) };
         let mut slowest: (f64, usize) = (0.0, 0);
@@ -506,4 +508,4 @@ fn items(list: &[Item], out: &mut String) {
         out.push('\n');
     }
 }
-fn words(row: &crate::doc::Row, out: &mut String) { out.push_str(&row.lead); for s in &row.spans { out.push_str(&s.text); } out.push_str(&row.small); }
+fn words(row: &crate::side::doc::Row, out: &mut String) { out.push_str(&row.lead); for s in &row.spans { out.push_str(&s.text); } out.push_str(&row.small); }
