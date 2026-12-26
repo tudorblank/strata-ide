@@ -1,13 +1,12 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::map::data::Since;
+use crate::map::data::{Since, Texts};
 
 // Which files are different, and what they were like before. What that means for each piece of code is in changes/compare.rs
 
-pub type Texts = BTreeMap<String, String>; // a file's path, and what's in it
 
 #[derive(Default)]
 pub struct Changes {

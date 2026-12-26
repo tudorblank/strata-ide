@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::places;
-use crate::app::{App, Cursor, Held, Press, Wish};
+use crate::app::{App, Button, Cursor, Held, Press, Wish};
 use crate::changes::looked::Looked;
 use crate::draw::fonts::Font;
 use crate::draw::ink::{ACCENT, BRIGHT, DARK, DIM, FAINT, FRESH, GONE, HOVER, PANEL, TEXT};
@@ -171,6 +171,7 @@ impl Desk {
         let busy = self.down.is_some() || y < BAR || self.asking.is_some();
         if let Some(app) = self.app() { if busy && !app.busy() { app.left(); } else { app.moved(x, y - BAR); } }
     }
+    pub fn tick(&mut self, now: f64) { for tab in &mut self.tabs { tab.app.tick(now); } }
     pub fn hold(&mut self, held: Held) { for tab in &mut self.tabs { tab.app.held = held; } }
     pub fn left(&mut self) { self.zones.hot = None; if let Some(app) = self.app() { app.left(); } }
 
@@ -179,7 +180,7 @@ impl Desk {
         if y < BAR || self.at.is_none() || self.asking.is_some() {
             self.down = self.zones.at(x, y).map(|z| z.act.clone()).map(|act| match act { Act::Tab(id) if button == Button::Middle => Act::Close(id), act => act });
             if button == Button::Right { self.down = None; }
-        } else if let Some(app) = self.app() { app.pressed(x, y - BAR, button == Button::Left); }
+        } else if let Some(app) = self.app() { app.pressed(x, y - BAR, button); }
     }
     pub fn released(&mut self, x: f64, y: f64) {
         let Some(down) = self.down.take() else { if let Some(app) = self.app() { app.released(x, y - BAR); } return };
@@ -191,11 +192,12 @@ impl Desk {
     pub fn key(&mut self, key: Press, held: Held) {
         if self.asking.is_some() { match key { Press::Enter => self.answer(Answer::Save), Press::Escape => self.answer(Answer::Stay), _ => {} } return }
         match key {
-            Press::Tab if held.ctrl => return self.step(!held.shift),
+            Press::Tab if held.ctrl => { if !self.app().is_some_and(|a| a.next_tab(!held.shift)) { self.step(!held.shift); } return }
             Press::PageDown | Press::PageUp if held.ctrl => return self.step(key == Press::PageDown),
             Press::Char('o') if held.ctrl => { self.pick = true; return }
             Press::Char('t') if held.ctrl => return self.show(None),
             Press::Char('q') if held.ctrl => return self.quit(),
+            Press::Char('w') if held.ctrl && self.app().is_some_and(App::close_tab) => return,
             Press::Char('w') if held.ctrl => return match self.at { Some(id) => self.close(id), None if self.tabs.is_empty() => self.close = true, None => self.back() },
             Press::Char(c @ '1'..='9') if held.ctrl => { if let Some(tab) = self.tabs.get(c as usize - '1' as usize) { let id = tab.id; self.show(Some(id)); } return }
             _ => {}
@@ -360,9 +362,6 @@ impl Desk {
     #[cfg(feature = "check")]
     pub fn said(&self) -> String { format!("{}\n{}", self.trouble, self.inside.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n")) }
 }
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Button { Left, Middle, Right }
 
 // The project this folder belongs to: somewhere inside one is fine too, like with cargo
 pub fn project(folder: &Path) -> Result<PathBuf, String> {

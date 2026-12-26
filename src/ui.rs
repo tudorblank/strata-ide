@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::dock::Pane;
 use crate::draw::fonts::Font;
 use crate::draw::ink::{ACCENT, HOVER};
 use crate::draw::paint::{color, Color, Painter, Rect, rect};
@@ -8,7 +9,6 @@ use crate::view::layout::Id;
 use crate::view::question::{Key, Mode};
 
 // what's shared by everything around the map: what a click does, and the places you can click
-
 
 
 // a side of something, or a corner: -1 is left or top, 1 is right or bottom
@@ -28,6 +28,13 @@ pub enum Act {
     WayTo(Id),
     WayFrom(Id),
     Pin(usize),
+    Text(Id), // the file it's in, in the File View
+    Line(u64, usize), // you clicked this line of that file
+    Show(Pane), // a tab. Or drag it
+    Off(Pane), // close it
+    Grow(u64), // only this place, or the others too again
+    Split(u64), // this file once more, next to it
+    Edge(u64, usize), // drag the edge between two places
     Tour(usize),
     TourGo(bool), // on, or back
     TourLeave,
@@ -86,7 +93,7 @@ pub enum Sharing { Share, Follow, Stop }
 
 // what can be scrolled
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scroll { Panel, Strip, Pins, Found }
+pub enum Scroll { Panel, Strip, Blocks, File(u64), Found }
 
 // what resting on something shows
 #[derive(Clone, Copy, PartialEq, Debug)]

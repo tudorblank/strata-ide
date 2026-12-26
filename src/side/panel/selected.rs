@@ -144,7 +144,10 @@ impl Panel<'_> {
         if !b.note.is_empty() && !first.starts_with(b.note.trim_end_matches(" …")) { items.push(say(&b.note)); }
         items.extend(words);
         if b.what != What::Folder {
-            if b.what == What::File { items.push(note(&map.files[b.file].path)); }
+            if b.what == What::File {
+                items.push(note(&map.files[b.file].path));
+                items.push(Item::Tools(vec![Tool { text: "Open its file", tip: "The whole file, in the File View. Drag its tab to put it anywhere", act: Act::Text(id), key: "Enter" }]));
+            }
             items.extend(self.list("Inside", &self.view.tiles_in(id), |t| Some(format!("line {}", t.line))));
             return items;
         }
@@ -294,7 +297,8 @@ impl Panel<'_> {
         if is_fn && (near.after() || !near.notes.is_empty()) { tools.push(Tool { text: "What it sets off", tip: "Everything that can happen after it", act: mode(Ask::Down), key: "D" }); }
         if used { tools.push(Tool { text: "A way here from…", tip: "Pick a function", act: Act::WayFrom(own_box), key: "" }); }
         if is_fn && near.after() { tools.push(Tool { text: "A way to…", tip: "Pick a function, a type or a member", act: Act::WayTo(own_box), key: "W" }); }
-        tools.push(Tool { text: if (self.pinned)(id) { "Close it on the side" } else { "Keep it open" }, tip: "Next to the map, while you go on", act: Act::Pin(id), key: "P" });
+        tools.push(Tool { text: "Open its file", tip: "The whole file, in the File View. Drag its tab to put it anywhere", act: Act::Text(own_box), key: "Enter" });
+        tools.push(Tool { text: if (self.pinned)(id) { "Don’t keep it" } else { "Keep it open" }, tip: "In the Block View, while you go on", act: Act::Pin(id), key: "P" });
         if tile.fresh() { tools.push(Tool { text: if self.view.is_read(id) { "Not read after all" } else { "I’ve read this" }, tip: "The circle next to its name. It opens again when the code changes", act: Act::Read(id), key: "R" }); }
         items.push(Item::Tools(tools));
 

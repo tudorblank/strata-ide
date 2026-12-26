@@ -10,8 +10,10 @@ const FOLDER: (u32, u32) = (0x191919, 0x5E5E5E);
 const FILE: (u32, u32) = (0x272727, 0x747474);
 pub(super) const TYPE: (u32, u32) = (0x353535, 0x686868);
 const CODE: (u32, u32) = (0x0F0F0F, 0x505050);
+const CONSTS: u32 = 0x3F2335; // the parts of a type and of a file
 const MEMBERS: u32 = 0x353A20;
 const FUNCTIONS: u32 = 0x202C40;
+const SPLIT: Color = color(0x7E7E7E); // between two of those
 const AROUND: Color = color(0xACACAC); // what's around the box you point at
 const BESIDE: Color = color(0x8E8E8E); // and what's next to it
 
@@ -38,7 +40,7 @@ pub(super) fn rows(name: &str, room: f64, mut wide: impl FnMut(&str) -> f64) -> 
     out
 }
 
-fn section_color(section: Section) -> Color { match section { Section::Members => COLORS[crate::map::code::MEMBER], Section::Functions => COLORS[crate::map::code::FN] } }
+fn section_color(section: Section) -> Color { match section { Section::Consts => COLORS[crate::map::code::VALUE], Section::Members => COLORS[crate::map::code::MEMBER], Section::Functions => COLORS[crate::map::code::FN] } }
 
 pub fn wrap(p: &mut Painter, text: &str, font: Font, size: f64, room: f64, joint: &str) -> Vec<String> {
     let mut lines = vec![String::new()];
@@ -57,12 +59,7 @@ impl View {
         if r.x > self.w || r.y > self.h || r.right() < 0.0 || r.bottom() < 0.0 || alpha < 0.01 { return }
         let plan = self.plan.clone();
         let b = &plan.boxes[id];
-        if self.lift == 0 && self.moving.is_some_and(|m| m.0 == id) { // it's in your hand: a hole where it was
-            let hole = self.on_screen(b.x, b.y, b.w, b.h);
-            p.layer = COVER;
-            p.border(hole, 6.0, 1.0, GREY.part(0.6));
-            return;
-        }
+        if self.lift == 0 && self.moving.is_some_and(|m| m.0 == id) { return } // it's in your hand, and drawn on top of everything
         if b.what == What::Tile { p.layer = COVER + self.lift; self.draw_tile(p, id, r, alpha); return }
 
         let open = self.openness(id);
@@ -87,18 +84,26 @@ impl View {
             p.inside(rect(r.x, r.y, r.w, strip * 0.92), |p| p.fill(rect(r.x, r.y, r.w, strip + round), round, color(0xFFFFFF).part(alpha * open * 0.085)));
         }
         p.layer = COVER + self.lift; // above the arrows of what you selected
-        let size = if b.what == What::Block { 12.0 * scale } else { 22.0f64.min(strip * 0.5).max(if strip >= 8.5 { 8.0 } else { 0.0 }) };
+        // a type is a part of its file, so its name is never as big as the file's
+        let size = match b.what {
+            What::Block => 12.0 * scale,
+            What::Type => {
+                let file = b.parent.map_or(strip, |up| plan.boxes[up].header * self.camera.zoom);
+                (strip * 0.55).min(file * 0.36).min(15.0).max(if strip >= 9.0 { 8.0 } else { 0.0 })
+            }
+            _ => 22.0f64.min(strip * 0.5).max(if strip >= 8.5 { 10.5 } else { 0.0 }),
+        };
         if size >= if folder { 11.0 } else { 6.0 } {
             let font = if folder || b.what == What::File { Font::UiBold } else { Font::CodeBold };
             let middle = r.y + strip / 2.0;
             // a small folder has empty space around its files: the name goes right above them
-            let left = if folder { b.children.iter().map(|&c| self.rect(c).x).fold(f64::MAX, f64::min) } else { r.x + if b.what == What::File { 26.0 } else { 16.0 } * scale };
+            let left = if folder { b.children.iter().map(|&c| self.rect(c).x).fold(f64::MAX, f64::min) } else { r.x + if b.what == What::File { 18.0 } else { 12.0 } * scale };
             let seen = alpha * open;
             match b.section {
                 Some(section) => {
                     let after = left + p.wide(font, size, section.word()) + p.wide(font, size, " ");
                     p.squeezed(left, middle, Side::Left, font, size, r.w, section_color(section).part(seen), section.word());
-                    p.text(after, middle, Font::Code, size, GREY.part(seen), &b.name);
+                    if b.name != section.word() { p.text(after, middle, Font::Code, size, GREY.part(seen), &b.name); }
                 }
                 None => p.squeezed(left, middle, Side::Left, font, size, r.w, color(0xE7E7E7).part(seen), &b.name),
             }
@@ -118,7 +123,7 @@ impl View {
 
     fn fill_of(&self, id: Id) -> (u32, u32) {
         let b = &self.plan.boxes[id];
-        match (b.what, b.section) { (What::Folder, _) => FOLDER, (What::File, _) => FILE, (_, Some(Section::Members)) => (MEMBERS, 0), (_, Some(Section::Functions)) => (FUNCTIONS, 0), _ => TYPE }
+        match (b.what, b.section) { (What::Folder, _) => FOLDER, (What::File, _) => FILE, (_, Some(Section::Consts)) => (CONSTS, 0), (_, Some(Section::Members)) => (MEMBERS, 0), (_, Some(Section::Functions)) => (FUNCTIONS, 0), _ => TYPE }
     }
 
     // The dots on the ground. They're part of the map, so they move and zoom with it. Twice as big is the same picture again,
@@ -134,11 +139,24 @@ impl View {
     pub(super) fn shape(&self, p: &mut Painter, id: Id, r: Rect, alpha: f64) {
         let b = &self.plan.boxes[id];
         let (chosen, over) = (self.selected == Some(id), self.hover.at == Some(id));
-        let round = 8.0f64.min(10.0 * self.scale(id).max(0.25)).min(r.h / 3.0);
+        let round = |id: Id, r: Rect| 8.0f64.min(10.0 * self.scale(id).max(0.25)).min(r.h / 3.0);
         let (fill, line) = self.fill_of(id);
+        // A part of something fills it from side to side: it's a piece of that shape, so also its corners are right. And a line above it
+        if b.what == What::Block && let Some(up) = b.parent.filter(|&up| !self.plan.boxes[up].own) {
+            let whole = self.rect(up);
+            p.inside(r, |p| {
+                p.fill(whole, round(up, whole), color(fill).part(alpha));
+                let thick = (2.0 * self.scale(id)).clamp(0.5, 1.5);
+                let ink = |other: bool| if other { SPLIT.part(alpha) } else { section_color(b.section.unwrap_or(Section::Functions)).part(alpha * 0.35) };
+                p.fill(rect(r.x, r.y, r.w, thick), 0.0, ink(b.starts.1));
+                if r.x > whole.x + 1.0 { p.fill(rect(r.x, r.y, thick, r.h), 0.0, ink(b.starts.0)); }
+            });
+            return;
+        }
+        let round = round(id, r);
         p.fill(r, round, color(fill).part(alpha));
         if self.grab == Some(id) { p.border(r, round, 2.0, ACCENT.part(alpha)); return }
-        if b.what == What::Block { return }
+        if b.what == What::Block { return p.border(r, round, 1.0, SPLIT.part(alpha * 0.6)) }
         let holds = self.quiet && self.spread.contains_key(&id) && b.what != What::Folder;
         let edge = if chosen { WHITE } else if b.fresh { FRESH.part(if self.unread.contains(&id) { 0.6 } else { 0.2 }) } else if self.around.contains(&id) { if over { WHITE.part(0.85) } else { AROUND } } else if holds || self.beside(id) { BESIDE } else { color(line) };
         // a tiny one doesn't need a thick line
@@ -186,7 +204,7 @@ impl View {
         let mut lines: Vec<String> = Vec::new();
         if b.what == What::Type {
             if r.h > 44.0 && r.w > 96.0 {
-                for section in [Section::Members, Section::Functions] {
+                for section in [Section::Consts, Section::Members, Section::Functions] {
                     let tiles = b.children.iter().filter(|&&c| plan.boxes[c].section == Some(section)).flat_map(|&c| &plan.boxes[c].children);
                     let n: usize = tiles.map(|&t| if section == Section::Members { self.world.map.tiles[plan.boxes[t].tile].members.iter().filter(|m| m.inside.is_none()).count() } else { 1 }).sum();
                     if n > 0 { lines.push(format!("{n} {}", if n == 1 { &section.word()[..section.word().len() - 1] } else { section.word() })); }
@@ -203,7 +221,7 @@ impl View {
         if b.what == What::File && r.w > 130.0 && r.h > 96.0 {
             let kind = |c: Id| self.world.map.tiles[plan.boxes[c].tile].kind;
             let is_type = |c: Id| plan.boxes[c].what == What::Type;
-            let mut all: Vec<Id> = b.children.iter().copied().filter(|&c| is_type(c) || kind(c) == Kind::Fn || kind(c).is_type()).collect();
+            let mut all: Vec<Id> = b.children.iter().flat_map(|&c| if plan.boxes[c].what == What::Block { plan.boxes[c].children.clone() } else { vec![c] }).filter(|&c| is_type(c) || kind(c) == Kind::Fn || kind(c).is_type()).collect();
             let area = |c: Id| plan.boxes[c].w * plan.boxes[c].h;
             all.sort_by(|&a, &b| is_type(b).cmp(&is_type(a)).then(area(b).total_cmp(&area(a))));
             let most = 7.min(((r.h - 50.0 - extra - lines.len() as f64 * 17.0) / 16.0).floor().max(0.0) as usize);
@@ -240,7 +258,7 @@ impl View {
         top += extra;
         top += size / 2.0 + 14.0;
         for line in &lines {
-            let ink = if !code { color(0x9B9B9B) } else { section_color(if line.contains("member") { Section::Members } else { Section::Functions }) };
+            let ink = if !code { color(0x9B9B9B) } else { section_color(if line.contains("const") { Section::Consts } else if line.contains("member") { Section::Members } else { Section::Functions }) };
             p.squeezed(middle, top, Side::Middle, Font::Ui, 12.5, f64::MAX, ink.part(alpha), line);
             top += 17.0;
         }

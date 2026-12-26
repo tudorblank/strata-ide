@@ -33,11 +33,12 @@ pub const SHARED: [&str; 5] = ["", "shared", "only looks", "can change it", "doe
 const LONG: usize = 8; // lines: an introduction that's worth a place in the list
 const SHORT: usize = 9; // that many you see at once
 type Keys = &'static [(&'static str, &'static str)];
-const KEYS: [(&str, Keys); 4] = [
-    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
-    ("About what you selected", &[("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it open"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one"), ("F8", "the next problem"), ("Shift F8", "the one before")]),
+const KEYS: [(&str, Keys); 5] = [
+    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Click a file again", "open it"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
+    ("About what you selected", &[("Enter", "open its file"), ("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it in the Block View"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one"), ("F8", "the next problem"), ("Shift F8", "the one before")]),
+    ("Tabs and views", &[("Drag a tab", "put it anywhere"), ("Drag an edge", "more room"), ("Double click a tab", "only that one"), ("Ctrl \\", "split a file"), ("Ctrl Tab", "the next one here"), ("Ctrl W", "close it"), ("Esc", "back to the graph")]),
     ("Make it yours", &[("N", "a note, at the mouse"), ("M", "move boxes, or stop"), ("Shift Drag", "move a box"), ("Ctrl Z", "undo that"), ("Ctrl Shift Z", "or not after all"), ("Ctrl S", "save your notes and boxes")]),
-    ("Projects", &[("F5", "read all of it again"), ("Ctrl O", "open a folder"), ("Ctrl T", "a new tab"), ("Ctrl Tab", "the next tab"), ("Ctrl W", "close this one")]),
+    ("Projects", &[("F5", "read all of it again"), ("Ctrl O", "open a folder"), ("Ctrl T", "a new tab"), ("Ctrl PageDown", "the next project"), ("Ctrl W", "close this one")]),
 ];
 // These start closed. What you open or close yourself stays that way
 const CLOSED: [&str; 16] = ["Commits that wrote it", "Tests that reach it", "Traits it has", "And in other places", "Also used by", "Constants and names", "Written by a macro", "Gives up here, and says so", "Switched off here", "Not on the map", "Notes to fix", "The map", "Only moved or renamed", "Only comments or layout", "Open to other folders", "Arrows that are gone"];

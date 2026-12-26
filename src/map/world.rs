@@ -1,15 +1,17 @@
 use std::cell::OnceCell;
+use std::sync::Arc;
 
 use indexmap::IndexSet;
 
 use crate::map::code::{colorize, Part};
-use crate::map::data::{Kind, Map};
+use crate::map::data::{Kind, Map, Texts};
 use crate::map::graph::Graph;
 
 // one version of the project: the map, who leads to what, and what takes a while to work out
 pub struct World {
     pub map: Map,
     pub graph: Graph,
+    pub texts: Arc<Texts>, // of every file, as it's on the map
     parts: Vec<OnceCell<Vec<Vec<Part>>>>,
     about: Vec<OnceCell<About>>,
 }
@@ -18,13 +20,13 @@ pub struct World {
 pub struct About { pub args: Vec<String>, pub gives: String, pub says: String, pub calls: String, pub shape: Vec<(usize, usize)> }
 
 impl World {
-    pub fn new(map: Map) -> Self {
-        Self { graph: Graph::new(&map), parts: map.tiles.iter().map(|_| OnceCell::new()).collect(), about: map.tiles.iter().map(|_| OnceCell::new()).collect(), map }
+    pub fn new(map: Map, texts: Arc<Texts>) -> Self {
+        Self { texts, graph: Graph::new(&map), parts: map.tiles.iter().map(|_| OnceCell::new()).collect(), about: map.tiles.iter().map(|_| OnceCell::new()).collect(), map }
     }
 
     // before the first one is read
     pub fn nothing() -> Self {
-        Self::new(Map { name: "Strata".into(), ..Map::default() })
+        Self::new(Map { name: "Strata".into(), ..Map::default() }, Arc::default())
     }
 
     pub fn parts(&self, tile: usize) -> &[Vec<Part>] { self.parts[tile].get_or_init(|| colorize(&self.map.tiles[tile], &self.map)) }

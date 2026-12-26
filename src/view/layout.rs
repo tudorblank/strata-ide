@@ -20,10 +20,11 @@ pub type Id = usize;
 pub enum What { #[default] Folder, File, Type, Block, Tile, Member }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Section { Members, Functions }
-impl Section { pub fn word(self) -> &'static str { match self { Section::Members => "members", Section::Functions => "functions" } } }
+pub enum Section { Consts, Members, Functions }
+impl Section { pub fn word(self) -> &'static str { match self { Section::Consts => "consts", Section::Members => "members", Section::Functions => "functions" } } }
 
-// anything that's drawn: folders > files > types > impl blocks > tiles > members
+// Anything that's drawn: folders > files > types > blocks > tiles > members.
+// A block is a colored part of a type, or of a file: its consts, its members, or functions
 #[derive(Default, Clone)]
 pub struct Box {
     pub what: What,
@@ -39,6 +40,7 @@ pub struct Box {
     pub number: usize, // which member
     pub file: usize,
     pub section: Option<Section>,
+    pub starts: (bool, bool), // of a block: what's on its left is another section, and what's above it
     pub row: bool, // a member with a line of its own
     pub fresh: bool,
     pub off: bool, // all of it is switched off here
@@ -46,7 +48,7 @@ pub struct Box {
     pub own: bool, // you moved something in here, so what's in it stays where you put it
     home: String, // what the memory calls it
     legible: f64, // from this zoom on you can read its name
-    columns: Vec<Vec<Id>>,
+    shelves: Vec<Vec<Vec<Id>>>, // what's in it, from top to bottom: columns next to each other, and each is a list
     shift: (f64, f64),
 }
 
@@ -99,8 +101,10 @@ pub fn check(all: &mut HashMap<String, Own>) {
 }
 
 // how far what's in it stays from its left side, and from each other
-fn pad(what: What) -> f64 { match what { What::Folder => 60.0, What::File => 26.0, What::Type => 16.0, _ => 10.0 } }
-pub fn gap(what: What) -> f64 { match what { What::Folder => 130.0, What::File => 24.0, What::Type => 16.0, _ => 10.0 } }
+fn pad(what: What) -> f64 { match what { What::Folder => 60.0, What::File => 18.0, What::Type => 0.0, _ => 10.0 } }
+pub fn gap(what: What) -> f64 { match what { What::Folder => 130.0, What::File => 18.0, What::Type => 0.0, _ => 10.0 } }
+const LABEL: f64 = 28.0; // the name of a block, on top of it
+const MANY: usize = 60; // things next to and below each other. With more, it doesn't try every way anymore
 
 impl Plan {
     pub fn new(map: &Map, char_width: f64, tests: bool, memory: &mut Memory) -> Self {
@@ -108,12 +112,12 @@ impl Plan {
         let mut files: Vec<Vec<usize>> = vec![Vec::new(); map.files.len()];
         for (id, tile) in map.tiles.iter().enumerate() { if !tile.test || tests { files[tile.file].push(id); } }
 
+        let homes = const_homes(map);
         let mut folders: IndexMap<&str, Id> = IndexMap::new();
         for (number, tiles) in files.iter().enumerate().filter(|(_, tiles)| !tiles.is_empty()) {
             let file = &map.files[number];
-            let children = it.groups(map, tiles, char_width, memory, &file.path);
-            let id = it.add(Box { what: What::File, name: file.name.clone(), note: file.note.clone(), file: number, children, ..Default::default() });
-            it.pack(id, 1.35, memory, file.path.clone(), 0.0, 0.0);
+            let id = it.add(Box { what: What::File, name: file.name.clone(), note: file.note.clone(), file: number, ..Default::default() });
+            it.fill_file(id, map, tiles, &homes, char_width, memory, &file.path);
             let folder = match folders.get(file.folder.as_str()) {
                 Some(&folder) => folder,
                 None => {
@@ -126,7 +130,7 @@ impl Plan {
             it.boxes[folder].children.push(id);
         }
         it.folders = folders.values().copied().collect();
-        for id in it.folders.clone() { let key = format!("{}/", it.boxes[id].name); it.pack(id, 1.45, memory, key, 0.0, 0.0); }
+        for id in it.folders.clone() { let key = format!("{}/", it.boxes[id].name); it.pack(id, 1.45, memory, key); }
 
         it.arrows = folder_arrows(map, tests);
         let start = map.tiles.iter().find(|t| t.kind == Kind::Fn && t.name == "main" && t.owner.is_none()).map(|t| map.files[t.file].folder.as_str());
@@ -140,109 +144,264 @@ impl Plan {
 
     fn add(&mut self, one: Box) -> Id { self.boxes.push(one); self.boxes.len() - 1 }
 
-    // a type and its functions belong together
-    fn groups(&mut self, map: &Map, tiles: &[usize], char_width: f64, memory: &mut Memory, path: &str) -> Vec<Id> {
-        let mut children = Vec::new();
-        type Blocks = IndexMap<(Section, String), Id>;
-        let mut types: HashMap<&str, (Id, Blocks)> = HashMap::new();
-        for &id in tiles {
-            let tile = &map.tiles[id];
+    // What's in a file, from top to bottom: its consts, its types with everything they own, and its functions
+    #[allow(clippy::too_many_arguments)]
+    fn fill_file(&mut self, id: Id, map: &Map, tiles: &[usize], homes: &HashMap<usize, &str>, char_width: f64, memory: &mut Memory, path: &str) {
+        type Blocks = IndexMap<(Section, String), Vec<Id>>;
+        let (mut consts, mut middle, mut functions) = (Vec::new(), Vec::new(), Vec::new());
+        let mut types: IndexMap<&str, Blocks> = IndexMap::new();
+        let mut order: Vec<Result<Id, &str>> = Vec::new(); // the types as they're written. One that has nothing is only its tile
+        for &number in tiles {
+            let tile = &map.tiles[number];
             let (w, h) = tile_size(tile, char_width);
-            let own = self.add(Box { what: What::Tile, name: tile.name.clone(), tile: id, w, h, ..Default::default() });
-            let Some(owner) = &tile.owner else { children.push(own); continue };
-            let (group, blocks) = types.entry(owner).or_insert_with(|| {
-                self.boxes.push(Box { what: What::Type, name: owner.clone(), ..Default::default() });
-                children.push(self.boxes.len() - 1);
-                (self.boxes.len() - 1, IndexMap::new())
-            });
-            if tile.block.is_none() && tile.kind == Kind::Impl { self.boxes[*group].children.push(own); continue }
-            // what it's made of, and what it can do: never in one box
-            let section = if tile.block.is_none() && tile.kind.is_type() { Section::Members } else { Section::Functions };
-            let name = tile.block.clone().unwrap_or_else(|| if section == Section::Members { format!("{} {}", tile.kind.word(), tile.name) } else { format!("impl {owner}") });
-            let block = *blocks.entry((section, name.clone())).or_insert_with(|| {
-                self.boxes.push(Box { what: What::Block, section: Some(section), name, ..Default::default() });
-                let block = self.boxes.len() - 1;
-                self.boxes[*group].children.push(block);
-                block
-            });
-            self.boxes[block].children.push(own);
+            let own = self.add(Box { what: What::Tile, name: tile.name.clone(), tile: number, w, h, ..Default::default() });
+            let constant = matches!(tile.kind, Kind::Const | Kind::Static);
+            let Some(owner) = tile.owner.as_deref().or(homes.get(&number).copied()) else {
+                match tile.kind { _ if constant => consts.push(own), Kind::Type => order.push(Ok(own)), _ => functions.push(own) }
+                continue;
+            };
+            let blocks = types.entry(owner).or_insert_with(|| { order.push(Err(owner)); IndexMap::new() });
+            let key = if constant { (Section::Consts, "consts".into()) }
+                else if tile.block.is_none() && tile.kind.is_type() { (Section::Members, format!("{} {}", tile.kind.word(), tile.name)) }
+                else if tile.block.is_none() && tile.kind == Kind::Impl { (Section::Functions, "short impls".into()) }
+                else { (Section::Functions, tile.block.clone().unwrap_or_else(|| format!("impl {owner}"))) };
+            blocks.entry(key).or_default().push(own);
         }
-        let mut blocks: HashMap<Id, Vec<Id>> = types.into_values().map(|(id, blocks)| (id, blocks.into_values().collect())).collect();
-        children.into_iter().map(|child| {
-            if self.boxes[child].what != What::Type { return child }
-            // nothing but itself: no sections needed
-            if let [only] = self.boxes[child].children[..] {
-                if self.boxes[only].what == What::Tile { return only }
-                if self.boxes[only].section == Some(Section::Members) && let Some(&first) = self.boxes[only].children.first() { return first }
-            }
-            let key = format!("{path}/{}", self.boxes[child].name);
-            for block in blocks.remove(&child).unwrap_or_default() {
-                let one = &self.boxes[block];
-                let least = (one.section.map_or(0, |s| s.word().len()) + letters(&one.name) + 3) as f64 * char_width;
-                let key = format!("{key}/{}", one.name);
-                self.pack(block, 1.2, memory, key, 28.0, least);
-            }
-            self.pack(child, 1.3, memory, key, 0.0, 0.0);
-            child
-        }).collect()
+        for one in order {
+            let child = match one {
+                Ok(tile) => self.leaf(tile),
+                Err(owner) => {
+                    let Some(mut blocks) = types.shift_remove(owner) else { continue };
+                    // nothing but itself: no sections needed
+                    if let Some(((Section::Members, _), only)) = blocks.first() && blocks.len() == 1 && let [only] = only[..] { middle.push(self.leaf(only)); continue }
+                    blocks.sort_by(|a, _, b, _| (a.0 as u8).cmp(&(b.0 as u8))); // the others stay as they're written
+                    let of = self.add(Box { what: What::Type, name: owner.into(), ..Default::default() });
+                    let key = format!("{path}/{owner}");
+                    let mut shelves: Vec<Shelf> = Vec::new();
+                    let mut last = None;
+                    for ((section, name), list) in blocks {
+                        let block = self.block(section, name, list, format!("{key}/"), char_width, memory);
+                        match shelves.last_mut() { Some(now) if last == Some(section) => now.things.push(block), _ => shelves.push(Shelf { things: vec![block], pad: 0.0, gap: 0.0 }) }
+                        last = Some(section);
+                    }
+                    // The members of a type are on top. Hundreds of lines of them, and few functions? Then it's a thin tower, and they go next to each other
+                    let good = |t: &Thing| t.free.iter().map(|w| (w.price(TYPE_SHAPE), w.w / w.h)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, 1.0));
+                    let tower = self.thing(of, shelves, key.clone(), memory);
+                    let (low, shape) = good(&tower);
+                    if tower.shelves.len() < 2 || shape > 0.35 { tower } else {
+                        let other = self.thing(of, vec![Shelf { things: tower.shelves.into_iter().flat_map(|s| s.things).collect(), pad: 0.0, gap: 0.0 }], key.clone(), memory);
+                        if good(&other).0 < low * 0.85 { other } else {
+                            let mut shelves: Vec<Shelf> = Vec::new();
+                            for thing in other.shelves.into_iter().flat_map(|s| s.things) {
+                                let section = self.boxes[thing.id].section;
+                                match shelves.last_mut() { Some(s) if s.things.last().is_some_and(|t| self.boxes[t.id].section == section) => s.things.push(thing), _ => shelves.push(Shelf { things: vec![thing], pad: 0.0, gap: 0.0 }) }
+                            }
+                            self.thing(of, shelves, key, memory)
+                        }
+                    }
+                }
+            };
+            middle.push(child);
+        }
+        let mut shelves = Vec::new();
+        let up = format!("{path}/");
+        if !consts.is_empty() { shelves.push(Shelf { things: vec![self.block(Section::Consts, "consts".into(), consts, up.clone(), char_width, memory)], pad: 0.0, gap: 0.0 }); }
+        if !middle.is_empty() { shelves.push(Shelf { things: middle, pad: pad(What::File), gap: gap(What::File) }); }
+        if !functions.is_empty() { shelves.push(Shelf { things: vec![self.block(Section::Functions, "functions".into(), functions, up, char_width, memory)], pad: 0.0, gap: 0.0 }); }
+        let best = |ways: &[Way], shape: f64| ways.iter().min_by(|a, b| a.price(shape).total_cmp(&b.price(shape))).cloned();
+        if !memory.own.contains_key(path) {
+            let file = self.thing(id, shelves, path.into(), memory);
+            let (Some(free), Some(kept)) = (best(&file.free, FILE_SHAPE), best(&file.kept, FILE_SHAPE)) else { return };
+            // Been here before? Then everything stays where it was, unless that got really ugly
+            let (from, way) = if kept.price(FILE_SHAPE) < free.price(FILE_SHAPE) * 1.35 { (true, kept) } else { (false, free) };
+            return self.arrange(&file, &way, from, memory)
+        }
+        // you moved something in this file: then you put its parts where you want them, like everything else in it
+        let mut list = Vec::new();
+        for thing in shelves.into_iter().flat_map(|s| s.things) {
+            if let Some(way) = best(&thing.kept, TYPE_SHAPE) { self.arrange(&thing, &way, true, memory); }
+            self.boxes[thing.id].starts = (true, true);
+            list.push(thing.id);
+        }
+        let names = self.numbered(&list);
+        self.boxes[id].children.clone_from(&list);
+        self.keep_own(id, &list, &names, memory, path, 0.0, 0.0);
     }
 
-    // Top to bottom, then the next column, in the order it's written. Picks the column height that comes closest to the
-    // wanted shape without wasting space. Been here before? Then everything keeps its column, unless that got really ugly
-    fn pack(&mut self, id: Id, shape: f64, memory: &mut Memory, key: String, header: f64, least: f64) {
+    // something that has only one size
+    fn leaf(&self, id: Id) -> Thing {
+        let one = &self.boxes[id];
+        let way = vec![Way { w: one.w, h: one.h, head: one.header, shelves: Vec::new() }];
+        Thing { id, key: String::new(), shelves: Vec::new(), free: way.clone(), kept: way }
+    }
+
+    // a colored part of a type or a file, with these pieces of code in it
+    fn block(&mut self, section: Section, name: String, list: Vec<Id>, up: String, char_width: f64, memory: &mut Memory) -> Thing {
+        let least = if name == section.word() { letters(&name) + 1 } else { section.word().len() + letters(&name) + 3 } as f64 * char_width;
+        let key = format!("{up}{name}");
+        let id = self.add(Box { what: What::Block, section: Some(section), name, children: list.clone(), header: LABEL, ..Default::default() });
+        if memory.own.contains_key(&key) {
+            let names = self.numbered(&list);
+            self.keep_own(id, &list, &names, memory, &key, LABEL, least);
+            return self.leaf(id);
+        }
+        let (pad, gap) = (pad(What::Block), gap(What::Block));
+        let whole = |c: Columns| Way { w: c.w.max(least) + pad * 2.0, h: c.h + LABEL + pad, head: LABEL, shelves: vec![c.columns.into_iter().map(|c| c.into_iter().map(|n| (n, 0)).collect()).collect()] };
+        let free = better(self.ways(&list, gap).into_iter().map(whole).collect());
+        let kept = self.before(&list, memory.columns.get(&key)).map_or_else(|| free.clone(), |columns| vec![whole(self.columns(&list, columns, gap))]);
+        let things = list.into_iter().map(|id| self.leaf(id)).collect();
+        Thing { id, key, shelves: vec![Shelf { things, pad, gap }], free, kept }
+    }
+
+    // A type or a file, filled from top to bottom with its sections. It can be narrow and high, or wide and low: what's around it picks one
+    fn thing(&self, id: Id, shelves: Vec<Shelf>, key: String, memory: &Memory) -> Thing {
+        let what = self.boxes[id].what;
+        // its name needs some room too
+        let least = letters(&self.boxes[id].name) as f64 * if what == What::File { 9.0 } else { 12.0 };
+        let before = memory.columns.get(&key);
+        let ways = |kept: bool| {
+            let sets: Vec<Set> = shelves.iter().map(|s| {
+                let known = before.filter(|_| kept).and_then(|b| self.before(&s.things.iter().map(|t| t.id).collect::<Vec<_>>(), Some(b)));
+                Set::new(s, kept, known)
+            }).collect();
+            // each shelf on its own, from narrow to wide. Then all of them together, at every width one of them wants
+            let shapes: Vec<Vec<Shape>> = sets.iter().map(Set::shapes).collect();
+            let narrow = shapes.iter().filter_map(|s| s.first()).map(|s| s.w).fold(least, f64::max);
+            let mut widths: Vec<f64> = shapes.iter().flatten().map(|s| s.w).filter(|&w| w > narrow).chain([narrow]).collect();
+            widths.sort_by(f64::total_cmp);
+            widths.dedup_by(|a, b| *a < *b + 6.0);
+            better(widths.into_iter().map(|room| {
+                let fit: Vec<&Shape> = shapes.iter().filter_map(|s| s.iter().rfind(|s| s.w <= room + 0.01)).collect();
+                let (w, h) = (fit.iter().map(|s| s.w).fold(least, f64::max), fit.iter().map(|s| s.h).sum::<f64>());
+                let head = if what == What::File { (0.075 * (w * h).sqrt()).clamp(40.0, 150.0) } else { (0.06 * (w * h).sqrt()).clamp(46.0, 90.0) };
+                Way { w, h: h + head, head, shelves: fit.into_iter().map(|s| s.columns.clone()).collect() }
+            }).collect())
+        };
+        let (free, kept) = (ways(false), ways(true));
+        Thing { id, key, shelves, free, kept }
+    }
+
+    // Everything in it gets its place and its size. `kept`: which list the numbers in `way` are from
+    fn arrange(&mut self, thing: &Thing, way: &Way, kept: bool, memory: &mut Memory) {
+        let id = thing.id;
+        if way.shelves.is_empty() { return } // a piece of code, or you did that yourself
+        let (mut children, mut mine, mut placed) = (Vec::new(), Vec::new(), HashMap::new());
+        let block = self.boxes[id].what == What::Block;
+        let mut y = way.head;
+        for (shelf, columns) in thing.shelves.iter().zip(&way.shelves) {
+            let top = y + if block { 0.0 } else { shelf.pad };
+            let (mut x, mut low) = (shelf.pad, top);
+            let names = self.numbered(&shelf.things.iter().map(|t| t.id).collect::<Vec<_>>());
+            let mut ids: Vec<Vec<Id>> = Vec::new();
+            let mut ends = Vec::new();
+            let section = |it: &Self, column: &[(usize, usize)], at: usize| column.get(at).and_then(|c| it.boxes[shelf.things[c.0].id].section);
+            for (at, column) in columns.iter().enumerate() {
+                let (mut y, mut wide) = (top, 0.0f64);
+                let left = at == 0 || section(self, &columns[at - 1], 0) != section(self, column, 0);
+                for (place, &(n, number)) in column.iter().enumerate() {
+                    let above = place == 0 || section(self, column, place) != section(self, column, place - 1);
+                    let one = &shelf.things[n];
+                    if let Some(way) = one.ways(kept).get(number) { self.arrange(one, way, kept, memory); }
+                    let b = &mut self.boxes[one.id];
+                    (b.x, b.y, b.starts) = (x, y, (left, above));
+                    y += b.h + shelf.gap;
+                    wide = wide.max(b.w);
+                    placed.insert(names[n].clone(), at);
+                }
+                x += wide + shelf.gap;
+                low = low.max(y - shelf.gap);
+                ends.push(y - shelf.gap);
+                ids.push(column.iter().map(|&(n, _)| shelf.things[n].id).collect());
+            }
+            // no holes: what's on the right of something high gets just as high
+            if !block { for (column, end) in ids.iter().zip(ends) { self.stretch(column, low - end); } }
+            self.spread(&ids, way.w - (x - shelf.gap + shelf.pad));
+            children.extend(shelf.things.iter().map(|t| t.id)); // as it's written
+            mine.push(ids);
+            y = low + shelf.pad;
+        }
+        let one = &mut self.boxes[id];
+        one.home.clone_from(&thing.key);
+        (one.w, one.h, one.header, one.shelves, one.children) = (way.w, way.h, way.head, mine, children);
+        memory.columns.insert(thing.key.clone(), placed);
+    }
+
+    // The last one in this column that can, gets so much higher. A small type next to a huge one stays small, or it looks important
+    fn stretch(&mut self, column: &[Id], by: f64) {
+        if by < 0.5 { return }
+        let can = |b: &Box| b.what == What::Block || b.what == What::Type && by < b.h * 0.6;
+        let Some(at) = column.iter().rposition(|&c| can(&self.boxes[c])) else { return };
+        for &below in &column[at + 1..] { self.boxes[below].y += by; }
+        let one = &mut self.boxes[column[at]];
+        one.h += by;
+        if one.what == What::Type && let Some(last) = one.shelves.last().cloned() { for column in last { self.stretch(&column, by); } }
+    }
+
+    // the files of a folder
+    fn pack(&mut self, id: Id, shape: f64, memory: &mut Memory, key: String) {
         let list = self.boxes[id].children.clone();
         if list.is_empty() { return }
         let (gap, pad) = (gap(self.boxes[id].what), pad(self.boxes[id].what));
         let names = self.numbered(&list);
-        self.boxes[id].home.clone_from(&key);
-        if memory.own.contains_key(&key) { return self.keep_own(id, &list, &names, memory, &key, header, least) }
-        // on the whole map a folder is a card, so there its shape matters more
-        let care = if self.boxes[id].what == What::Folder { 1.2 } else { 0.6 };
+        if memory.own.contains_key(&key) { return self.keep_own(id, &list, &names, memory, &key, 0.0, 0.0) }
+        // on the whole map a folder is a card, so its shape matters more
+        let price = |way: &Columns| cost(way.w, way.h, shape, 1.2);
+        let Some(mut best) = self.ways(&list, gap).into_iter().min_by(|a, b| price(a).total_cmp(&price(b))) else { return };
+        if let Some(same) = self.before(&list, memory.columns.get(&key)).map(|columns| self.columns(&list, columns, gap)) && price(&same) < price(&best) * 1.35 { best = same; }
+        remember(memory, &key, &names, &best.columns);
+        let header = (0.075 * (best.w * best.h).sqrt()).clamp(40.0, 150.0);
+        self.put_columns(&list, &best.columns, gap, (pad, header));
+        let columns: Vec<Vec<Id>> = best.columns.iter().map(|c| c.iter().map(|&n| list[n]).collect()).collect();
+        self.spread(&columns, 0.0);
+        let one = &mut self.boxes[id];
+        one.home = key;
+        (one.header, one.w, one.h, one.shelves) = (header, best.w + pad * 2.0, best.h + header + pad, vec![columns]);
+    }
+
+    // Top to bottom, then the next column, in the order it's written: with columns of many different heights
+    fn ways(&self, list: &[Id], gap: f64) -> Vec<Columns> {
         let high: Vec<f64> = list.iter().map(|&c| self.boxes[c].h).collect();
         let tallest = high.iter().copied().fold(0.0, f64::max);
         let total: f64 = high.iter().map(|h| h + gap).sum();
-        // a split says for every child in which column it is
-        let mut best: Option<Stack> = None;
-        for i in 0..=40 {
-            let limit = tallest + (total - tallest) * (i as f64 / 40.0).powi(2);
-            let mut split = vec![Vec::new()];
+        let mut tried: Vec<Vec<Vec<usize>>> = (0..=40).map(|i| {
+            let limit = tallest + (total - tallest) * (f64::from(i) / 40.0).powi(2);
+            let mut columns = vec![Vec::new()];
             let mut y = 0.0;
             for (n, h) in high.iter().enumerate() {
-                if y > 0.0 && y + h > limit + 0.01 { split.push(Vec::new()); y = 0.0; }
-                if let Some(last) = split.last_mut() { last.push(n); }
+                if y > 0.0 && y + h > limit + 0.01 { columns.push(Vec::new()); y = 0.0; }
+                if let Some(last) = columns.last_mut() { last.push(n); }
                 y += h + gap;
             }
-            let tried = self.stack(&list, split, gap, shape, care);
-            if best.as_ref().is_none_or(|b| tried.cost < b.cost) { best = Some(tried); }
+            columns
+        }).collect();
+        tried.dedup();
+        tried.into_iter().map(|columns| self.columns(list, columns, gap)).collect()
+    }
+    fn columns(&self, list: &[Id], columns: Vec<Vec<usize>>, gap: f64) -> Columns {
+        let size = |c: &Vec<usize>| c.iter().map(|&n| &self.boxes[list[n]]).fold((0.0f64, -gap), |(w, h), b| (w.max(b.w), h + b.h + gap));
+        let (w, h) = columns.iter().map(size).fold((-gap, 0.0f64), |(w, h), c| (w + c.0 + gap, h.max(c.1)));
+        Columns { columns, w, h }
+    }
+    // the columns everything was in the last time
+    fn before(&self, list: &[Id], before: Option<&HashMap<String, usize>>) -> Option<Vec<Vec<usize>>> {
+        let before = before?;
+        let mut columns: Vec<Vec<usize>> = Vec::new();
+        let mut column = 0; // something new goes below what's written above it
+        for (n, name) in self.numbered(list).iter().enumerate() {
+            column = before.get(name).copied().unwrap_or(column).min(list.len());
+            if columns.len() <= column { columns.resize(column + 1, Vec::new()); }
+            columns[column].push(n);
         }
-        let Some(mut best) = best else { return };
-        if let Some(before) = memory.columns.get(&key) {
-            let mut split: Vec<Vec<usize>> = Vec::new();
-            let mut column = 0; // something new goes below what's written above it
-            for (n, name) in names.iter().enumerate() {
-                column = before.get(name).copied().unwrap_or(column).min(list.len());
-                if split.len() <= column { split.resize(column + 1, Vec::new()); }
-                split[column].push(n);
-            }
-            split.retain(|c| !c.is_empty());
-            let same = self.stack(&list, split, gap, shape, care);
-            if same.cost < best.cost * 1.35 { best = same; }
-        }
-        memory.columns.insert(key, best.split.iter().enumerate().flat_map(|(number, column)| column.iter().map(move |&n| (n, number))).map(|(n, number)| (names[n].clone(), number)).collect());
-
-        let header = if header > 0.0 { header } else { (0.075 * (best.w * best.high).sqrt()).clamp(40.0, 150.0) };
-        for &(n, x, y) in &best.spots { let child = &mut self.boxes[list[n]]; child.x = x + pad; child.y = y + header; }
-        let columns: Vec<Vec<Id>> = best.split.iter().map(|c| c.iter().map(|&n| list[n]).collect()).collect();
-        let one = &mut self.boxes[id];
-        one.header = header;
-        one.w = best.w + pad * 2.0;
-        one.h = best.high + header + pad;
-        one.columns = columns.clone();
+        columns.retain(|c| !c.is_empty());
+        Some(columns)
+    }
+    fn put_columns(&mut self, list: &[Id], columns: &[Vec<usize>], gap: f64, from: (f64, f64)) {
+        let mut x = from.0;
         for column in columns {
-            let w = self.widest(&column);
-            for child in column { self.widen(child, w); }
+            let (mut y, mut wide) = (from.1, 0.0f64);
+            for &n in column { let one = &mut self.boxes[list[n]]; (one.x, one.y) = (x, y); y += one.h + gap; wide = wide.max(one.w); }
+            x += wide + gap;
         }
-        self.widen(id, best.w.max(least) + pad * 2.0);
     }
 
     // You moved something in here: then everything in it stays where it is. What's new goes below what's written above it.
@@ -250,6 +409,7 @@ impl Plan {
     #[allow(clippy::too_many_arguments)]
     fn keep_own(&mut self, id: Id, list: &[Id], names: &[String], memory: &mut Memory, key: &str, header: f64, least: f64) {
         let (gap, pad) = (gap(self.boxes[id].what), pad(self.boxes[id].what));
+        self.boxes[id].home = key.into();
         let held = memory.held.get(key).and_then(|name| names.iter().position(|n| n == name));
         let Some(own) = memory.own.get_mut(key) else { return };
         if own.header <= 0.0 { own.header = if header > 0.0 { header } else { 40.0 }; }
@@ -276,6 +436,12 @@ impl Plan {
         let (mut id, mut to) = (id, to);
         loop {
             let up = self.boxes[id].parent;
+            // the parts of a type always fill all of it. So it moves along, and everything around it makes room
+            if let Some(up) = up.filter(|&u| self.boxes[u].what == What::Type) {
+                let (b, one) = (&self.boxes[up], &self.boxes[id]);
+                (id, to) = (up, (b.x + to.0 - one.x, b.y + to.1 - one.y));
+                continue;
+            }
             let (list, key, x, y, k, edge) = match up {
                 Some(up) => { let b = &self.boxes[up]; (&b.children, b.home.clone(), b.x, b.y, b.k, (pad(b.what), b.header / b.k)) }
                 None => (&self.folders, String::new(), 0.0, 0.0, 1.0, (f64::MIN, f64::MIN)),
@@ -312,29 +478,18 @@ impl Plan {
         let more = w - one.w;
         if more < 0.5 { return }
         one.w = w;
-        let columns = one.columns.clone();
+        for columns in one.shelves.clone() { self.spread(&columns, more); }
+    }
+    // these columns get so much more room together
+    fn spread(&mut self, columns: &[Vec<Id>], more: f64) {
         let widths: Vec<f64> = columns.iter().map(|c| self.widest(c)).collect();
-        let all: f64 = widths.iter().sum();
+        let all = widths.iter().sum::<f64>().max(1.0);
         let mut moved = 0.0;
         for (column, wide) in columns.iter().zip(widths) {
-            let part = more * wide / all;
+            let part = more.max(0.0) * wide / all;
             for &child in column { self.boxes[child].x += moved; self.widen(child, wide + part); }
             moved += part;
         }
-    }
-
-    // the columns next to each other. `cost`: how much room it takes, and how odd its shape is
-    fn stack(&self, list: &[Id], split: Vec<Vec<usize>>, gap: f64, shape: f64, care: f64) -> Stack {
-        let mut spots = Vec::with_capacity(list.len());
-        let (mut x, mut high) = (0.0, 0.0f64);
-        for column in &split {
-            let (mut y, mut wide) = (0.0, 0.0f64);
-            for &n in column { let one = &self.boxes[list[n]]; spots.push((n, x, y)); y += one.h + gap; wide = wide.max(one.w); }
-            high = high.max(y - gap);
-            x += wide + gap;
-        }
-        let w = x - gap;
-        Stack { cost: w * high * (1.0 + care * (w / high / shape).ln().abs()), split, spots, w, high }
     }
 
     // a name for each, to find it again next time. Twice the same name: the second one gets a number
@@ -508,6 +663,8 @@ impl Plan {
         let usual = if one.what == What::File { 262.0 } else { 106.0 } / (one.w * one.h).sqrt();
         let most = names.get((names.len() as f64 * 0.6) as usize).copied().unwrap_or(0.0);
         one.opens = Some((usual * 1.5).min((usual * 0.75).max(most)));
+        // the parts of a file open together with it
+        if one.what == What::File { for child in children { if self.boxes[child].what == What::Block { self.boxes[child].opens = None; } } }
     }
 
     // --- what a box is called, so we find it again in the next map
@@ -594,7 +751,131 @@ fn settle(all: &[(Option<(f64, f64)>, f64, f64)], first: Option<usize>, gap: f64
     out
 }
 
-struct Stack { split: Vec<Vec<usize>>, spots: Vec<(usize, f64, f64)>, w: f64, high: f64, cost: f64 }
+// things in columns, and how big that is
+struct Columns { columns: Vec<Vec<usize>>, w: f64, h: f64 }
+
+const FILE_SHAPE: f64 = 1.35;
+const TYPE_SHAPE: f64 = 1.3;
+const HEIGHTS: i32 = 26; // so many are tried for each type and each file
+
+// One way to arrange what's in a box, and how big it is then. For each shelf its columns, and in there which thing, in which of its own ways
+#[derive(Clone)]
+struct Way { w: f64, h: f64, head: f64, shelves: Vec<Vec<Vec<(usize, usize)>>> }
+impl Way { fn price(&self, shape: f64) -> f64 { cost(self.w, self.h, shape, 0.6) } }
+
+// A box that isn't arranged yet. `free`: every good way, from narrow to wide. `kept`: only those where everything stays in the column
+// it was in the last time
+struct Thing { id: Id, key: String, shelves: Vec<Shelf>, free: Vec<Way>, kept: Vec<Way> }
+impl Thing { fn ways(&self, kept: bool) -> &[Way] { if kept { &self.kept } else { &self.free } } }
+
+// a shelf that's arranged: its columns, with which thing in which of its ways
+struct Shape { w: f64, h: f64, columns: Vec<Vec<(usize, usize)>> }
+
+// what goes from one side to the other: the functions of a type, all types of a file
+struct Shelf { things: Vec<Thing>, pad: f64, gap: f64 }
+
+// how much room it takes, and how odd its shape is
+fn cost(w: f64, h: f64, shape: f64, care: f64) -> f64 { w * h * (1.0 + care * (w / h / shape).ln().abs()) }
+
+// from narrow to wide, and only when that makes it lower
+fn better(mut ways: Vec<Way>) -> Vec<Way> {
+    ways.sort_by(|a, b| a.w.total_cmp(&b.w).then(a.h.total_cmp(&b.h)));
+    let mut low = f64::MAX;
+    ways.retain(|w| { let better = w.h < low - 0.5; if better { low = w.h; } better });
+    ways
+}
+
+// The things of one shelf, and how high they are at each width. So it's quick to find how to fill a width with them
+struct Set<'a> { ways: Vec<&'a [Way]>, known: Option<Vec<Vec<usize>>>, pad: f64, gap: f64, widths: Vec<f64>, sums: Vec<Vec<f64>> }
+const NEVER: f64 = 1e12; // doesn't fit
+
+impl<'a> Set<'a> {
+    fn new(shelf: &'a Shelf, kept: bool, known: Option<Vec<Vec<usize>>>) -> Self {
+        let mut ways: Vec<&[Way]> = shelf.things.iter().map(|t| t.ways(kept)).collect();
+        // too many to try everything: each only in its best way
+        if ways.len() > MANY { for w in &mut ways { if let Some(best) = (0..w.len()).min_by(|&a, &b| w[a].price(TYPE_SHAPE).total_cmp(&w[b].price(TYPE_SHAPE))) { *w = &w[..=best]; } } }
+        let mut widths: Vec<f64> = ways.iter().flat_map(|w| w.iter().map(|w| w.w)).collect();
+        widths.sort_by(f64::total_cmp);
+        widths.dedup_by(|a, b| (*a - *b).abs() < 1.0); // it keeps the first, and `at` forgives that much
+        let sums = widths.iter().map(|&wide| {
+            let mut sum = 0.0;
+            std::iter::once(0.0).chain(ways.iter().map(|w| { sum += Self::at(w, wide).map_or(NEVER, |n| w[n].h) + shelf.gap; sum })).collect()
+        }).collect();
+        Self { ways, known, pad: shelf.pad, gap: shelf.gap, widths, sums }
+    }
+    // the lowest way that's this narrow
+    fn at(ways: &[Way], wide: f64) -> Option<usize> { ways.iter().rposition(|w| w.w <= wide + 1.0) }
+    // how narrow a column with all of these can be, if it may be this high
+    fn column(&self, from: usize, to: usize, high: f64) -> Option<f64> { self.widths.get(self.widths.partition_point(|w| self.high(from, to, *w) > high)).copied() }
+    fn high(&self, from: usize, to: usize, wide: f64) -> f64 { let sum = &self.sums[self.widths.partition_point(|w| *w < wide - 1e-9).min(self.sums.len() - 1)]; sum[to] - sum[from] - self.gap }
+
+    // the narrowest way to put them in columns this high
+    fn split(&self, high: f64) -> Option<(f64, Vec<(Vec<usize>, f64)>)> {
+        if let Some(known) = &self.known {
+            let columns: Vec<(Vec<usize>, f64)> = known.iter().map(|list| {
+                let all = |wide: f64| list.iter().map(|&n| Self::at(self.ways[n], wide).map_or(NEVER, |w| self.ways[n][w].h) + self.gap).sum::<f64>() - self.gap;
+                Some((list.clone(), *self.widths.get(self.widths.partition_point(|&w| all(w) > high))?))
+            }).collect::<Option<_>>()?;
+            return Some((columns.iter().map(|c| c.1 + self.gap).sum::<f64>() - self.gap, columns))
+        }
+        let many = self.ways.len();
+        let mut best: Vec<(f64, usize, f64)> = vec![(NEVER, 0, 0.0); many + 1]; // up to there: how wide, where its last column begins, and how wide that is
+        best[0].0 = -self.gap;
+        for to in 1..=many {
+            for from in (0..to).rev() {
+                let Some(wide) = self.column(from, to, high) else { break }; // even more of them won't fit either
+                let all = best[from].0 + self.gap + wide;
+                if all < best[to].0 { best[to] = (all, from, wide); }
+            }
+        }
+        if best[many].0 >= NEVER { return None }
+        let (mut columns, mut to) = (Vec::new(), many);
+        while to > 0 { let (_, from, wide) = best[to]; columns.push(((from..to).collect(), wide)); to = from; }
+        columns.reverse();
+        Some((best[many].0, columns))
+    }
+
+    // the good ways to put them next to each other, from narrow to wide, with what's around it
+    fn shapes(&self) -> Vec<Shape> {
+        let first = |pick: fn(f64, f64) -> f64, from: f64| self.ways.iter().filter_map(|w| w.last()).map(|w| w.h).fold(from, pick);
+        let (low, high) = (first(f64::max, 1.0), self.ways.iter().filter_map(|w| w.first()).map(|w| w.h + self.gap).sum::<f64>() + 1.0);
+        let mut out: Vec<Shape> = (0..=HEIGHTS).filter_map(|i| {
+            let (_, columns) = self.split(low * (high / low).max(1.0).powf(f64::from(i) / f64::from(HEIGHTS)) + 0.1)?;
+            let columns: Vec<Vec<(usize, usize)>> = columns.iter().map(|(list, wide)| list.iter().filter_map(|&n| Some((n, Self::at(self.ways[n], *wide)?))).collect()).collect();
+            let tall = |c: &Vec<(usize, usize)>| c.iter().map(|&(n, w)| self.ways[n][w].h + self.gap).sum::<f64>() - self.gap;
+            let wide = |c: &Vec<(usize, usize)>| c.iter().map(|&(n, w)| self.ways[n][w].w).fold(0.0, f64::max);
+            Some(Shape { w: columns.iter().map(|c| wide(c) + self.gap).sum::<f64>() - self.gap + self.pad * 2.0, h: columns.iter().map(tall).fold(0.0, f64::max) + self.pad * 2.0, columns })
+        }).collect();
+        out.sort_by(|a, b| a.w.total_cmp(&b.w).then(a.h.total_cmp(&b.h)));
+        let mut low = f64::MAX;
+        out.retain(|s| { let better = s.h < low - 0.5; if better { low = s.h; } better });
+        out
+    }
+}
+
+fn remember(memory: &mut Memory, key: &str, names: &[String], columns: &[Vec<usize>]) {
+    memory.columns.insert(key.into(), columns.iter().enumerate().flat_map(|(at, column)| column.iter().map(move |&n| (names[n].clone(), at))).collect());
+}
+
+// Consts that are only there for one type of their file: they're a part of it. A test can use them too, that doesn't count
+fn const_homes(map: &Map) -> HashMap<usize, &str> {
+    let free = |t: &Tile| t.owner.is_none() && matches!(t.kind, Kind::Const | Kind::Static);
+    let mut users: IndexMap<usize, Vec<usize>> = map.tiles.iter().enumerate().filter(|(_, t)| free(t)).map(|(id, _)| (id, Vec::new())).collect();
+    for (id, tile) in map.tiles.iter().enumerate() {
+        for link in &tile.links { if link.to != id && (!tile.test || map.tiles[link.to].test) && let Some(list) = users.get_mut(&link.to) { list.push(id); } }
+    }
+    let mut homes: HashMap<usize, &str> = HashMap::new();
+    // a const can be there for another const, and that one for a type
+    loop {
+        let before = homes.len();
+        for (&id, list) in &users {
+            if homes.contains_key(&id) { continue }
+            let mut owners = list.iter().map(|&u| if map.tiles[u].file != map.tiles[id].file { None } else { map.tiles[u].owner.as_deref().or(homes.get(&u).copied()) });
+            if let Some(Some(first)) = owners.next() && owners.all(|o| o == Some(first)) { homes.insert(id, first); }
+        }
+        if homes.len() == before { return homes }
+    }
+}
 
 pub fn letters(text: &str) -> usize { text.chars().count() }
 
@@ -711,5 +992,67 @@ mod tests {
         memory.check();
         assert_eq!(memory.own["a"].spots.keys().collect::<Vec<_>>(), ["y"]);
         assert_eq!(memory.own["a"].header, 0.0);
+    }
+
+    // a file with a cart, an order, and some things of their own. LIMIT is only for the cart, RATE is for both
+    fn shop() -> Map {
+        use crate::map::data::{tests::tile, By, File, Link};
+        let mut map = Map::default();
+        map.folders.insert("shop".into(), String::new());
+        map.files.push(File { path: "src/shop.rs".into(), folder: "shop".into(), name: "shop.rs".into(), note: String::new(), late: None });
+        let body = |lines: usize| format!("fn a() {{\n{}}}", "    let one_more_thing = 1;\n".repeat(lines));
+        let mut add = |kind, name: &str, owner: Option<&str>, block: Option<&str>, lines| { let mut one = tile(&body(lines), block); (one.kind, one.name, one.owner) = (kind, name.into(), owner.map(String::from)); map.tiles.push(one); };
+        add(Kind::Fn, "main", None, None, 12);
+        add(Kind::Struct, "Cart", Some("Cart"), None, 6);
+        for (n, name) in ["add", "sum", "clear"].into_iter().enumerate() { add(Kind::Fn, name, Some("Cart"), Some("impl Cart"), 4 + n * 9); }
+        add(Kind::Const, "LIMIT", None, None, 0);
+        add(Kind::Struct, "Order", Some("Order"), None, 3);
+        add(Kind::Fn, "send", Some("Order"), Some("impl Order"), 15);
+        add(Kind::Const, "RATE", None, None, 0);
+        add(Kind::Struct, "Empty", Some("Empty"), None, 1);
+        for (from, to) in [(2, 5), (3, 8), (7, 8)] { map.tiles[from].links.push(Link { line: 0, start: 0, end: 1, to, target: 0, member: None, how: None, call: false, by: By::Call, when: None, later: None, waits: false, fails: false, done: (0, 0) }); }
+        map.checked()
+    }
+    fn named(plan: &Plan, up: Id) -> Vec<(What, Option<Section>, &str)> { plan.boxes[up].children.iter().map(|&c| { let b = &plan.boxes[c]; (b.what, b.section, b.name.as_str()) }).collect() }
+
+    #[test]
+    fn a_file_is_divided_in_sections() {
+        let map = shop();
+        let plan = Plan::new(&map, 8.0, false, &mut Memory::default());
+        let file = plan.find("src/shop.rs").unwrap();
+        // consts on top, then the types, then what belongs to nobody. A type with nothing but itself needs no box around it
+        assert_eq!(named(&plan, file), [(What::Block, Some(Section::Consts), "consts"), (What::Type, None, "Cart"), (What::Type, None, "Order"), (What::Tile, None, "Empty"), (What::Block, Some(Section::Functions), "functions")]);
+        let cart = plan.boxes[file].children[1];
+        assert_eq!(plan.boxes[cart].children.iter().map(|&c| plan.boxes[c].section).collect::<Vec<_>>(), [Some(Section::Consts), Some(Section::Members), Some(Section::Functions)]);
+        // the const only the cart uses is in there, the one they share isn't
+        let up = |tile: usize| { let block = plan.boxes[plan.tiles[tile].unwrap()].parent.unwrap(); plan.boxes[block].parent.unwrap() };
+        assert_eq!((up(5), up(8)), (cart, file));
+        // the parts of a type are against each other: together they're all of it, below its name
+        for &id in &plan.boxes[file].children {
+            let b = &plan.boxes[id];
+            if b.what != What::Type { continue }
+            let inside: f64 = b.children.iter().map(|&c| plan.boxes[c].w * plan.boxes[c].h).sum();
+            let room = b.w * (b.h - b.header * b.k);
+            assert!((inside - room).abs() < room * 0.01, "{}: {inside} of {room}", b.name);
+        }
+    }
+
+    #[test]
+    fn it_looks_the_same_the_next_time() {
+        let (map, mut memory) = (shop(), Memory::default());
+        let places = |plan: &Plan| plan.in_order().into_iter().map(|id| { let b = &plan.boxes[id]; (plan.key(id).to_string(), [b.x, b.y, b.w, b.h].map(|v| (v * 100.0).round())) }).collect::<Vec<_>>();
+        let first = places(&Plan::new(&map, 8.0, false, &mut memory));
+        assert_eq!(first, places(&Plan::new(&map, 8.0, false, &mut memory)));
+        // a function you put somewhere else stays there, and all of them are still in their block
+        let plan = Plan::new(&map, 8.0, false, &mut memory);
+        let id = plan.tiles[3].unwrap();
+        plan.put(id, (plan.boxes[id].x + 25.0, plan.boxes[id].y + 300.0), &mut memory);
+        let plan = Plan::new(&map, 8.0, false, &mut memory);
+        let block = plan.boxes[plan.tiles[3].unwrap()].parent.unwrap();
+        let r = |id: Id| { let b = &plan.boxes[id]; rect(b.x, b.y, b.w, b.h) };
+        let inside: Vec<Rect> = plan.boxes[block].children.iter().map(|&c| r(c)).collect();
+        assert!(plan.boxes[block].own && inside.len() == 3 && apart(&inside));
+        let all = r(block);
+        assert!(inside.iter().all(|i| i.x >= all.x - 0.01 && i.y >= all.y - 0.01 && i.right() <= all.right() + 0.01 && i.bottom() <= all.bottom() + 0.01), "{all:?} {inside:?}");
     }
 }

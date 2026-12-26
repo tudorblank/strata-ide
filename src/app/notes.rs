@@ -13,6 +13,7 @@ impl App {
     pub(super) fn new_note(&mut self, (x, y): (f64, f64)) {
         if !self.ready { return }
         self.written();
+        self.show_graph();
         self.yours.step(self.tests);
         let (mx, my) = self.view.to_map(x, y);
         let mut note = Note { wide: WIDE, ink: self.yours.notes().last().map_or(0, |n| n.ink), ..Note::default() };
@@ -23,6 +24,7 @@ impl App {
     pub(super) fn write_note(&mut self, number: usize) {
         if self.writing.as_ref().is_some_and(|w| w.note == number) { return }
         self.written();
+        self.show_graph();
         let Some(note) = self.yours.notes().get(number) else { return };
         self.writing = Some(Writing::new(number, &note.text));
         let far = note.spot(&self.view.plan, number).k * self.view.camera.zoom < FAR;
@@ -42,7 +44,8 @@ impl App {
         let zoom = (1.0 / spot.k).min(4.0);
         self.remember();
         self.hide();
-        self.view.fly(Camera { x: spot.x + half / zoom, y: spot.y + 60.0 / zoom, zoom }, self.now);
+        self.show_graph();
+        self.fly(Camera { x: spot.x + half / zoom, y: spot.y + 60.0 / zoom, zoom });
     }
     // it's kept while you type
     pub(super) fn wrote(&mut self) {

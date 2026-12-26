@@ -5,12 +5,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const MAY_KNOW: [(&str, &[&str]); 17] = [
+const MAY_KNOW: [(&str, &[&str]); 19] = [
     // these know nobody
     ("places", &[]),
     ("diff", &[]),
     ("map", &[]),
     ("draw", &[]),
+    // a whole file, and which line is which piece of the map
+    ("text", &["map"]),
+    // where windows and tabs go
+    ("dock", &["draw"]),
     // where a project comes from
     ("git", &["map"]),
     ("editor", &["places"]),
@@ -20,12 +24,12 @@ const MAY_KNOW: [(&str, &[&str]); 17] = [
     ("reader", &["places", "map", "git", "read", "changes", "problems"]),
     // what you see of it
     ("view", &["map", "draw", "problems"]),
-    ("ui", &["map", "draw", "view"]),
-    ("yours", &["places", "map", "draw", "view", "ui"]),
-    ("side", &["map", "git", "draw", "problems", "view", "ui", "yours"]),
+    ("ui", &["map", "draw", "view", "dock"]),
+    ("yours", &["places", "map", "draw", "view", "ui", "dock"]),
+    ("side", &["map", "git", "draw", "problems", "view", "ui", "yours", "text", "dock"]),
     // and the ones that connect it all
-    ("app", &["places", "map", "git", "editor", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "side"]),
-    ("check", &["places", "map", "git", "read", "changes", "problems", "reader", "draw", "view", "ui", "side", "app"]),
+    ("app", &["places", "map", "git", "editor", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "side", "dock"]),
+    ("check", &["places", "map", "git", "read", "changes", "problems", "reader", "draw", "view", "ui", "side", "text", "app", "dock"]),
     ("main", &["app", "read", "check"]),
 ];
 

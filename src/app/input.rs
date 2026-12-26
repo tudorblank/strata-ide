@@ -3,7 +3,7 @@ use super::*;
 // what the mouse and the keys do
 
 impl App {
-    pub(super) fn on_map(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (self.ready && !self.search.open && map.has(x, y) && self.zones.at(x, y).is_none()).then_some((x - map.x, y - map.y)) }
+    pub(super) fn on_map(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (self.sees_graph() && !self.search.open && map.has(x, y) && self.zones.at(x, y).is_none()).then_some((x - map.x, y - map.y)) }
 
     // a note is no reason not to zoom
     fn over_note(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (!self.search.open && self.zones.at(x, y).is_some_and(|z| matches!(z.act, Act::Note(_) | Act::NoteOff(_) | Act::NoteInk(..) | Act::NoteSize(..)))).then_some((x - map.x, y - map.y)) }
@@ -59,6 +59,8 @@ impl App {
                 if ey < 0 { self.hang = Some((note, to[3])); }
                 return;
             }
+            Some(Down::Edge { split, number }) => { let (split, number) = (*split, *number); if let Some(down) = self.dock.edges.iter().find(|e| e.split == split && e.number == number).map(|e| e.down) { self.dock.drag(split, number, if down { y } else { x }); } return }
+            Some(Down::Tab { x: px, y: py, moved, .. }) => { if (x - *px).hypot(y - *py) > 6.0 { *moved = true; } return }
             Some(Down::Bar(what, last)) => { let (what, by) = (*what, y - *last); *last = y; self.slide(what).drag(by); return }
             _ => {}
         }
@@ -67,7 +69,7 @@ impl App {
     pub fn busy(&self) -> bool { self.down.is_some() } // a button is down that was pressed in here
     pub fn left(&mut self) { self.mouse = None; self.rest(false); }
 
-    pub(super) fn slide(&mut self, what: Scroll) -> &mut crate::ui::Slide { match what { Scroll::Panel => &mut self.doc.slide, Scroll::Strip => &mut self.strip.slide, Scroll::Pins => &mut self.pins.slide, Scroll::Found => &mut self.search.slide } }
+    pub(super) fn slide(&mut self, what: Scroll) -> &mut crate::ui::Slide { match what { Scroll::Panel => &mut self.doc.slide, Scroll::Strip => &mut self.strip.slide, Scroll::Blocks => &mut self.blocks.slide, Scroll::File(id) => self.files.slide(id).unwrap_or(&mut self.blocks.slide), Scroll::Found => &mut self.search.slide } }
 
     // the mouse is here now: what does it rest on? true: on something else than before
     pub(super) fn rest(&mut self, moved: bool) -> bool {
@@ -127,9 +129,11 @@ impl App {
         self.due = Some((self.now + 450.0, Peek::Code { tile, line }, right + 8.0, top - 10.0));
     }
 
-    pub fn pressed(&mut self, x: f64, y: f64, left: bool) {
+    pub fn pressed(&mut self, x: f64, y: f64, button: Button) {
+        let left = button == Button::Left;
         self.moved(x, y);
         self.hide();
+        if self.ready && !self.search.open && let Some(id) = self.dock.at(x, y).map(|p| p.id) { self.dock.focus = id; }
         let map = self.map_frame();
         let zone = self.zones.at(x, y).cloned();
         let mine = zone.as_ref().and_then(|z| match z.act { Act::Note(n) | Act::NoteOff(n) | Act::NoteInk(n, _) | Act::NoteSize(n, _) => Some(n), _ => None });
@@ -138,9 +142,12 @@ impl App {
             if matches!(zone.as_ref().map(|z| &z.act), Some(Act::Note(_))) && w.over(x - map.x, y - map.y) { self.clicked = Some((x - map.x, y - map.y)); return }
         }
         if let Some(zone) = zone {
+            if button == Button::Middle && let Act::Show(pane) = zone.act { self.down = Some(Down::Zone(Zone { act: Act::Off(pane), ..zone })); return }
             if left {
                 self.down = Some(match zone.act {
                     Act::Drag(what) => Down::Bar(what, y),
+                    Act::Edge(split, number) => Down::Edge { split, number },
+                    Act::Show(pane) => Down::Tab { pane, x, y, moved: false },
                     Act::Note(note) => {
                         let Some(spot) = self.yours.notes().get(note).map(|n| n.spot(&self.view.plan, note)) else { return };
                         let at = self.view.to_screen(spot.x, spot.y);
@@ -170,7 +177,10 @@ impl App {
 
     pub fn released(&mut self, x: f64, y: f64) {
         match self.down.take() {
-            Some(Down::Zone(zone)) => if self.zones.at(x, y).is_some_and(|z| z.act == zone.act) { self.act(zone.act); },
+            Some(Down::Edge { .. }) => self.keep_windows(),
+            Some(Down::Tab { pane, moved: true, .. }) => self.drop_tab(pane, x, y),
+            Some(Down::Tab { pane, .. }) => self.act(Act::Show(pane)),
+            Some(Down::Zone(zone)) => if self.zones.at(x, y).is_some_and(|z| z.act == zone.act || matches!((&z.act, &zone.act), (Act::Show(a), Act::Off(b)) if a == b)) { self.act(zone.act); },
             Some(Down::Box { id, moved: true, .. }) => { if let Some((_, dx, dy)) = self.view.moving.take() { let b = &self.view.plan.boxes[id]; let to = (b.x + dx, b.y + dy); self.put(id, to.0, to.1); } }
             Some(Down::Note { note, moved: false, .. }) => self.act(Act::Note(note)),
             Some(Down::Note { .. } | Down::Size { .. }) => self.light(),
@@ -180,8 +190,9 @@ impl App {
     }
 
     fn click_map(&mut self, x: f64, y: f64) {
+        if self.just_opened() { return } // the second half of a double click, on a map that already moved
         let hit = self.view.hit(x, y);
-        if let Some(sign) = hit.sign { if let Some(to) = self.view.aim_sign(sign) { self.remember(); self.view.fly(to, self.now); } return }
+        if let Some(sign) = hit.sign { if let Some(to) = self.settled(|v| v.aim_sign(sign)) { self.remember(); self.fly(to); } return }
         if let Some(id) = hit.badge {
             // the only one in there? Then that's what you mean. Or else the box, with all of them on the right
             return match self.view.badges.iter().find(|b| b.id == id).and_then(|b| b.one) { Some(one) => self.look_at(one), None => self.select(Some(id), None) }
@@ -195,8 +206,11 @@ impl App {
             return self.set_mode(Some(mode));
         }
         match (hit.member, hit.at) {
-            (Some(member), _) => self.select(Some(member), None),
+            (Some(member), _) => { if self.twice(Some(member)) { self.click_open(member); } else { self.select(Some(member), None); } }
             (_, None) => self.select(None, None),
+            // a file opens as text, next to where it is. A function too, but only if you click twice right after each other: you can be reading it
+            (_, Some(id)) if self.view.selected == Some(id) && self.view.plan.boxes[id].what == What::File => self.click_open(id),
+            (_, Some(id)) if self.twice(Some(id)) && self.view.plan.is_tile(id) && self.view.openness(id) > 0.9 => self.click_open(id),
             // the first click only selects it, and the map stays where it is. The next one goes there, unless you're already reading it
             (_, Some(id)) if self.view.selected == Some(id) && !(self.view.plan.is_tile(id) && self.view.openness(id) > 0.9) => self.go_box(Some(id)),
             (_, id) => self.select(id, None),
@@ -211,7 +225,12 @@ impl App {
         if self.search.open { self.search.slide.by(dy); }
         else if over(self.panel_frame()) { let frame = self.doc_frame(); if dx.abs() > dy.abs() { self.doc.move_across(frame, y, dx); } else { self.doc.slide.by(dy); } }
         else if over(self.strip_frame()) { self.strip.slide.by(dy); }
-        else if over(self.pins_frame()) { if dx.abs() > dy.abs() { self.pins.move_across(x, y, dx); } else { self.pins.slide.by(dy); } }
+        else if let Some(pane) = self.dock.at(x, y).map(|p| p.front()).filter(|p| self.ready && *p != Pane::Graph) {
+            match pane {
+                Pane::File(id) => if dx.abs() > dy.abs() { self.files.across(id, dx); } else if let Some(slide) = self.files.slide(id) { slide.by(dy); },
+                _ => if dx.abs() > dy.abs() { self.blocks.move_across(x, y, dx); } else { self.blocks.slide.by(dy); }
+            }
+        }
         else if let Some((sx, sy)) = self.on_map(x, y).or_else(|| self.over_note(x, y)) {
             self.view.stop();
             self.view.zoom_at(sx, sy, (-dy.clamp(-240.0, 240.0) * 0.0018).exp());
@@ -229,9 +248,13 @@ impl App {
         if self.search.open { return self.key_in_search(key, held) }
         if self.writing.is_some() { return self.key_in_note(key, held) }
         if held.ctrl && self.ready { match key { Press::Char('z') => return self.undo(!held.shift), Press::Char('y') => return self.undo(false), Press::Char('s') => return self.act(Act::Save), _ => {} } }
+        if key == Press::Escape && matches!(self.down, Some(Down::Tab { .. })) { self.down = None; return }
         if key == Press::Escape && matches!(self.down, Some(Down::Box { .. })) { (self.down, self.view.moving) = (None, None); return } // it stays where it was
         if key == Press::Char('/') || (key == Press::Char('k') && held.ctrl) { return self.act(Act::Search) }
+        if held.ctrl && key == Press::Char('\\') && let Pane::File(id) = self.dock.focused().front() { return self.split(id) }
         if held.ctrl || !self.ready { return }
+        if !held.alt && self.key_in_file(key) { return }
+        if key == Press::Escape && self.step_back() { return }
         let walking = self.walk.is_some() && !held.alt;
         match key {
             Press::Right | Press::Char(' ') if walking => return self.walk_on(true),
@@ -255,6 +278,7 @@ impl App {
             _ if held.alt => {}
             Press::Char('f') | Press::Home => self.go_box(None),
             Press::Char('t') => self.switch_tests(),
+            Press::Enter => if let Some(id) = selected { self.open_text(id, true); },
             Press::Char('m') => self.act(Act::Moving),
             Press::Char('n') => { let at = self.mouse.and_then(|(x, y)| self.on_map(x, y)); if let Some(at) = at { self.new_note(at); } else { self.act(Act::NewNote); } }
             Press::Escape if self.moving && self.mode.is_none() && self.view.selected.is_none() => self.moving = false,
@@ -294,13 +318,15 @@ impl App {
     }
 
     pub fn cursor(&self) -> Cursor {
-        if let Some(Down::Map { moved: true, .. } | Down::Box { moved: true, .. } | Down::Note { moved: true, .. }) = self.down { return Cursor::Grabbing }
+        if let Some(Down::Tab { moved: true, .. } | Down::Map { moved: true, .. } | Down::Box { moved: true, .. } | Down::Note { moved: true, .. }) = self.down { return Cursor::Grabbing }
         let Some((x, y)) = self.mouse else { return Cursor::Arrow };
         if let Some(Down::Size { edge, .. }) = self.down { return Cursor::Size(edge) }
+        let edge = match (&self.down, self.zones.at(x, y).map(|z| &z.act)) { (Some(Down::Edge { split, number }), _) | (None, Some(Act::Edge(split, number))) => Some((*split, *number)), _ => None };
+        if let Some((split, number)) = edge { return Cursor::Size(if self.dock.edges.iter().any(|e| e.split == split && e.number == number && e.down) { (0, 1) } else { (1, 0) }) }
         if self.down.is_none() && let Some(Act::NoteSize(_, edge)) = self.zones.at(x, y).map(|z| &z.act) { return Cursor::Size(*edge) }
         if matches!(self.zones.at(x, y).map(|z| &z.act), Some(Act::Note(_))) { let map = self.map_frame(); return if self.writing.as_ref().is_some_and(|w| w.over(x - map.x, y - map.y)) { Cursor::Text } else { Cursor::Grab } }
         if self.view.grab.is_some() { return Cursor::Grab }
-        if let Some(zone) = self.zones.at(x, y) { return if self.search.open && zone.act == Act::None { Cursor::Text } else if matches!(zone.act, Act::None | Act::CloseSearch | Act::Drag(_)) { Cursor::Arrow } else { Cursor::Hand } }
+        if let Some(zone) = self.zones.at(x, y) { return if self.search.open && zone.act == Act::None { Cursor::Text } else if matches!(zone.act, Act::None | Act::CloseSearch | Act::Drag(_) | Act::Line(..) | Act::Show(_)) { Cursor::Arrow } else { Cursor::Hand } }
         if self.on_map(x, y).is_none() { return Cursor::Arrow }
         let hover = &self.view.hover;
         if hover.at.is_some() || hover.arrow.is_some() || hover.chip.is_some_and(|c| c.0.is_some()) { Cursor::Hand } else { Cursor::Grab }

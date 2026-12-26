@@ -5,6 +5,7 @@ mod changes;
 #[cfg(feature = "check")]
 mod check;
 mod diff;
+mod dock;
 mod draw;
 mod editor;
 mod git;
@@ -14,6 +15,7 @@ mod problems;
 mod read;
 mod reader;
 mod side;
+mod text;
 mod ui;
 mod view;
 mod yours;

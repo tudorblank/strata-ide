@@ -63,12 +63,17 @@ fn next(line: &[char]) -> usize {
 }
 
 // for every line, its parts
-pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> {
+pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> { parts(&tile.code, Some((tile, map))) }
+// the same for lines that aren't in any box: what's between them in a file
+pub fn plain(lines: &[String]) -> Vec<Vec<Part>> { parts(lines, None) }
+
+fn parts(code: &[String], tile: Option<(&Tile, &Map)>) -> Vec<Vec<Part>> {
+    let (links, members) = tile.map_or((&[][..], &[][..]), |(t, _)| (&t.links[..], &t.members[..]));
     let mut open: Option<Vec<char>> = None; // what ends the comment or text we're inside of
     let mut own = false; // is the tile's own name colored yet
     let mut after = false;
-    let mut top = tile.kind == Kind::Fn; // still in its first lines, before the {
-    tile.code.iter().enumerate().map(|(number, code)| {
+    let mut top = tile.is_some_and(|(t, _)| t.kind == Kind::Fn); // still in its first lines, before the {
+    code.iter().enumerate().map(|(number, code)| {
         let line: Vec<char> = code.chars().collect();
         let mut parts: Vec<Part> = Vec::new();
         let mut at = 0;
@@ -92,10 +97,10 @@ pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> {
             }
             let end = at + next(&line[at..]).max(1);
             let text: String = line[at..end].iter().collect();
-            let link = tile.links.iter().position(|l| l.line == number && l.start == at);
-            if let Some(member) = tile.members.iter().find(|m| m.at == Some((number, at))) { add(&mut at, end, member_color(member), None); }
-            else if let Some(link) = link {
-                let l = &tile.links[link];
+            let link = links.iter().position(|l| l.line == number && l.start == at);
+            if let Some(member) = members.iter().find(|m| m.at == Some((number, at))) { add(&mut at, end, member_color(member), None); }
+            else if let Some((link, (_, map))) = link.zip(tile) {
+                let l = &links[link];
                 let end = l.end.max(at + 1).min(line.len());
                 add(&mut at, end, link_color(&text, l, map), Some(link));
             }
@@ -110,7 +115,7 @@ pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> {
             // `&mut` in a signature: it can change what you give it
             else if text == "mut" && top && after_reference(&line[..at]) { add(&mut at, end, CHANGES, None); }
             else if keyword(&text) { add(&mut at, end, KEYWORD, None); }
-            else if !own && after && text == tile.name { add(&mut at, end, kind_color(tile.kind), None); own = true; }
+            else if let Some((tile, _)) = tile.filter(|(t, _)| !own && after && text == t.name) { add(&mut at, end, kind_color(tile.kind), None); own = true; }
             else { add(&mut at, end, PLAIN, None); }
             after |= keyword(&text);
         }

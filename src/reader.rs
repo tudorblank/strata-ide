@@ -8,9 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::changes::compare;
-use crate::git::{self, Changes, Past, Texts};
+use crate::git::{self, Changes, Past};
 use crate::changes::looked::Looked;
-use crate::map::data::{Choices, Map, Since};
+use crate::map::data::{Choices, Map, Since, Texts};
 use crate::map::world::World;
 use crate::places;
 use crate::problems::compiler::{Compiler, Heard};
@@ -91,7 +91,7 @@ impl Project {
                 since: if found.trouble.is_empty() { since.clone() } else { Since::Commit }, git: found.commit.is_some() || git::diary(root).is_some(),
                 main: git::main(root).map(|m| m.0), looked: looked.last().map(|l| l.when), undo: looked.before().map(|l| l.when), trouble: found.trouble, hidden: found.hidden,
             };
-            World::new(map.with_saved_lines().checked())
+            World::new(map.with_saved_lines().checked(), texts.clone())
         }).ok_or("Strata made a mistake while it compared the two versions. That's a bug, and it's not your code".into())
     }
 

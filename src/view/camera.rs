@@ -1,3 +1,4 @@
+use crate::draw::motion::ease;
 use super::*;
 
 // where you look at the map from, and how you fly from one place to another
@@ -5,7 +6,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera { pub x: f64, pub y: f64, pub zoom: f64 } // the middle of the view, on the map
 
-pub(super) struct Flight { from: Camera, to: Camera, start: f64, time: f64, way: Way }
+pub(super) struct Flight { from: Camera, to: Camera, start: f64, time: f64, way: Way, wide: f64 } // `wide`: the view, when it left. That can change on the way
 pub(super) enum Way { Straight { w0: f64, sign: f64, long: f64 }, Arc { w0: f64, r0: f64, d: f64, long: f64 } }
 const RHO: f64 = 1.3;
 
@@ -81,7 +82,7 @@ impl View {
                     let all = self.around(&b.children);
                     let edge = if what == What::Folder { 60.0 } else { 20.0 } * b.k;
                     let (wide, high) = (all.w + edge * 2.0, all.bottom() - b.y + edge);
-                    let mut zoom = ((w - 60.0) / wide).min((h - 60.0) / high).min(1.25 / b.k);
+                    let mut zoom = ((w - 60.0).max(20.0) / wide).min((h - 60.0).max(20.0) / high).min(1.25 / b.k);
                     if what == What::Folder { zoom = zoom.max(self.fit * 1.7); }
                     Camera { x: all.x + all.w / 2.0, y: b.y + high / 2.0, zoom }
                 }
@@ -137,17 +138,19 @@ impl View {
         };
         let long = match way { Way::Straight { long, .. } | Way::Arc { long, .. } => long };
         if !long.is_finite() { self.camera = to; self.flight = None; return }
-        self.flight = Some(Flight { from, to, start: now, time: (160.0 + long * 110.0).min(480.0), way });
+        self.flight = Some(Flight { from, to, start: now, time: (150.0 + long * 80.0).min(360.0), way, wide: self.w });
     }
 
     pub fn stop(&mut self) { self.flight = None; }
+    // it's there at once
+    pub fn land(&mut self) { if let Some(f) = self.flight.take() { self.camera = f.to; } }
     pub fn flies(&self) -> bool { self.flight.is_some() }
 
     pub(super) fn flying(&mut self, now: f64) -> bool {
         let Some(f) = &self.flight else { return false };
         let t = ((now - f.start) / f.time).clamp(0.0, 1.0);
         if t >= 1.0 { self.camera = f.to; self.flight = None; return false }
-        let eased = 1.0 - (1.0 - t).powi(3);
+        let eased = ease(t);
         let (u, w) = match f.way {
             Way::Straight { w0, sign, long } => (0.0, w0 * (sign * RHO * eased * long).exp()),
             Way::Arc { w0, r0, d, long } => {
@@ -155,7 +158,7 @@ impl View {
                 (w0 / (RHO * RHO) * (r0.cosh() * (RHO * s + r0).tanh() - r0.sinh()) / d, w0 * r0.cosh() / (RHO * s + r0).cosh())
             }
         };
-        self.camera = Camera { x: f.from.x + (f.to.x - f.from.x) * u, y: f.from.y + (f.to.y - f.from.y) * u, zoom: self.w / w };
+        self.camera = Camera { x: f.from.x + (f.to.x - f.from.x) * u, y: f.from.y + (f.to.y - f.from.y) * u, zoom: f.wide / w };
         true
     }
 }

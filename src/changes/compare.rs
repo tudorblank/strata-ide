@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use crate::git::{Changes, Texts};
+use crate::git::Changes;
+use crate::map::data::Texts;
 use crate::diff;
 use crate::map::data::{Gone, How, Kind, Map, Path, Tile, Turn};
 use crate::read::syntax::fails::Fail;

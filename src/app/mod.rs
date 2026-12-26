@@ -3,11 +3,13 @@ pub mod desk;
 mod input;
 mod notes;
 pub mod window;
+mod windows;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::dock::{Dock, Pane, Place as Room, Side, Spot};
 use crate::git::Past;
 use crate::draw::fonts::Font;
 use crate::draw::ink::{ACCENT, DARK, DIM, EDGE, GONE, PANEL, TEXT};
@@ -17,10 +19,13 @@ use crate::map::intro::Part;
 use crate::map::world::World;
 use crate::problems::said::{Checked, Level};
 use crate::reader::News;
+use crate::side::block_view::Blocks;
 use crate::side::doc::{dim, Doc, flow, Item, key_cap, sections, write};
+use crate::side::file_view::Files;
 use crate::side::panel::{Panel, starts_open};
-use crate::side::small::{draw_peek, draw_tour, Found, Peek, Pick, Pins, Search};
+use crate::side::small::{draw_peek, draw_tour, Found, Peek, Pick, Search};
 use crate::side::strip::Strip;
+use crate::side::tabs;
 use crate::ui::{Act, button, Edge, Leaf, Point, Scroll, Sharing, Zone, Zones};
 use crate::view::{Camera, Hit, View};
 use crate::view::ask::{Data, Near};
@@ -52,18 +57,20 @@ pub enum Wish {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Press { Char(char), Escape, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, F5, F8, F11 }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Button { Left, Middle, Right }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Held { pub ctrl: bool, pub shift: bool, pub alt: bool }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cursor { Arrow, Hand, Grab, Grabbing, Text, Size(Edge) }
 
 #[derive(Clone)]
-struct Here { camera: Camera, key: Option<String>, mode: Option<Mode> }
+struct Here { camera: Camera, key: Option<String>, mode: Option<Mode>, graph: bool, file: Option<(String, usize)> } // did you see the graph, and which file were you in
 
 struct Walk { name: String, at: usize, was: Here }
 
 // a button that's down
-enum Down { Map { x: f64, y: f64, moved: bool, camera: Camera, left: bool }, Zone(Zone), Bar(Scroll, f64), Box { id: Id, x: f64, y: f64, grab: (f64, f64), moved: bool }, Note { note: usize, x: f64, y: f64, grab: (f64, f64), moved: bool }, Size { note: usize, edge: Edge, from: [f64; 4], high: f64, off: (f64, f64), x: f64, y: f64, moved: bool } }
+enum Down { Tab { pane: Pane, x: f64, y: f64, moved: bool }, Edge { split: u64, number: usize }, Map { x: f64, y: f64, moved: bool, camera: Camera, left: bool }, Zone(Zone), Bar(Scroll, f64), Box { id: Id, x: f64, y: f64, grab: (f64, f64), moved: bool }, Note { note: usize, x: f64, y: f64, grab: (f64, f64), moved: bool }, Size { note: usize, edge: Edge, from: [f64; 4], high: f64, off: (f64, f64), x: f64, y: f64, moved: bool } }
 
 const SLOW: f64 = 500.0; // catching up takes longer than this: then it says so
 const BIGGEST: f64 = 1.25; // a note, however close you are
@@ -78,7 +85,14 @@ pub struct App {
     pub doc: Doc,
     pub strip: Strip,
     pub search: Search,
-    pins: Pins,
+    dock: Dock,
+    blocks: Blocks,
+    files: Files,
+    hint: Option<Rect>, // where the tab you drag would go
+    stepped: f64, // when everything there moved the last time
+    tapped: Option<(f64, Id)>, // the last box you clicked, and when
+    tapped_tab: Option<(f64, Pane)>,
+    opened: f64, // when a click opened a text
     walk: Option<Walk>,
     home: Option<Camera>, // where we were before the question
     history: Vec<Here>,
@@ -124,8 +138,9 @@ impl App {
         let yours = Yours::open(file, root);
         let mut view = View::new(char_width);
         view.read = yours.read().iter().copied().collect();
+        let (dock, files) = windows::from_last_time(&yours);
         Self {
-            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), pins: Pins::new(yours.pins().to_vec()), walk: None, home: None,
+            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
             history: Vec::new(), ahead: Vec::new(), tests: false, yours, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
             mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
             leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None, noted: false,
@@ -207,20 +222,8 @@ impl App {
 
     // --- where everything goes
 
-    fn sides(&self) -> (f64, f64, f64) { // strip, pins, panel
-        let (w, pinned) = (self.w, self.ready && !self.pins.shown(&self.view).is_empty());
-        let panel = PANEL_WIDE.min(w * 0.45);
-        match (self.strip.open, pinned) {
-            (true, true) if w > 1500.0 => (520.0f64.min(w * 0.34), 380.0f64.min(w * 0.24), panel),
-            (true, _) => (620.0f64.min(w * 0.46).min(w - panel - 60.0).max(0.0), 0.0, panel),
-            (false, true) => (0.0, 460.0f64.min(w * 0.32).min(w - panel - 60.0).max(0.0), panel),
-            _ => (0.0, 0.0, panel),
-        }
-    }
-    pub fn map_frame(&self) -> Rect { let (strip, pins, panel) = self.sides(); rect(strip, HEADER, self.w - strip - pins - panel, self.h - HEADER) }
     fn doc_frame(&self) -> Rect { let r = self.panel_frame(); rect(r.x, r.y + LEAVES, r.w, (r.h - LEAVES).max(1.0)) }
-    fn panel_frame(&self) -> Rect { let (.., panel) = self.sides(); rect(self.w - panel, HEADER, panel, self.h - HEADER) }
-    fn pins_frame(&self) -> Rect { let (_, pins, panel) = self.sides(); rect(self.w - panel - pins, HEADER, pins, self.h - HEADER) }
+    fn panel_frame(&self) -> Rect { let (_, panel) = self.sides(); rect(self.w - panel, HEADER, panel, self.h - HEADER) }
     fn strip_frame(&self) -> Rect { rect(0.0, HEADER, self.sides().0, self.h - HEADER) }
 
     fn fit(&mut self) { let map = self.map_frame(); if (map.w, map.h) != (self.view.w, self.view.h) { self.view.resize(map.w, map.h); } }
@@ -229,6 +232,7 @@ impl App {
         // you saw the whole map? Then you still do
         let whole = self.sees_all();
         (self.w, self.h) = (w, h);
+        self.lay();
         self.fit();
         if whole { self.view.camera = self.view.aim(None); }
     }
@@ -248,6 +252,7 @@ impl App {
             let key = self.view.plan.key(id).to_string();
             self.yours.been(key, line);
         }
+        if let Some((tile, member)) = id.and_then(|id| self.view.what(id)) { self.files.follow(&self.view, tile, line.or(member.map(|m| self.view.world.map.tiles[tile].members[m].from.0)).unwrap_or(0)); }
         self.light();
     }
 
@@ -281,7 +286,7 @@ impl App {
             }
         }
 
-        let shown = self.pins.shown(&self.view);
+        let shown = if self.dock.sees(Pane::Blocks) { self.blocks.shown(&self.view) } else { Vec::new() }; // closed? Then P opens it again
         let places = self.yours.places().iter().filter_map(|p| Some((self.view.plan.find(&p.0)?, p.1))).filter(|p| self.view.what(p.0).is_some()).collect();
         let been = !self.yours.places().is_empty() && self.page.is_none();
         let items = if self.ready { Panel { places, ..self.panel(&|t| shown.contains(&t)) }.show(near.as_ref(), self.mode.as_ref(), &data) } else { Vec::new() };
@@ -332,7 +337,7 @@ impl App {
 
     // --- going places
 
-    fn here(&self) -> Here { Here { camera: self.view.camera, key: self.view.selected.map(|id| self.view.plan.key(id).to_string()), mode: self.mode.clone() } }
+    fn here(&self) -> Here { Here { camera: self.view.camera, key: self.view.selected.map(|id| self.view.plan.key(id).to_string()), mode: self.mode.clone(), graph: self.sees_graph(), file: self.reading_at() } }
     fn remember(&mut self) {
         self.history.push(self.here());
         if self.history.len() > 200 { self.history.remove(0); }
@@ -346,24 +351,32 @@ impl App {
         let Some(id) = self.view.plan.tiles[tile] else { return };
         self.remember();
         self.hide();
+        let reads = self.reads();
         match member.and_then(|m| self.view.plan.member(tile, m)) { Some(member) => self.select(Some(member), None), None => self.select(Some(id), line) }
         // a long one: make sure the line we came for is on screen
-        let mut to = self.view.aim(self.view.selected);
-        if let Some(line) = line {
-            let b = &self.view.plan.boxes[id];
-            let (y, half) = (b.y + line as f64 * crate::view::layout::LINE * b.k, self.view.h / 2.0 / to.zoom);
-            if (y - to.y).abs() > half - 60.0 { to.y = y; }
-        }
-        self.view.fly(to, self.now);
+        let to = self.settled(|view| {
+            let (b, mut to) = (&view.plan.boxes[id], view.aim(view.selected));
+            if let Some(line) = line {
+                let (y, half) = (b.y + line as f64 * crate::view::layout::LINE * b.k, view.h / 2.0 / to.zoom);
+                if (y - to.y).abs() > half - 60.0 { to.y = y; }
+            }
+            to
+        });
+        self.fly(to);
+        if reads { self.read_at(tile, line.unwrap_or(0)); }
     }
 
     pub fn go_box(&mut self, id: Option<Id>) {
         if let Some(id) = id && id >= self.view.plan.boxes.len() { return }
         if let Some((tile, Some(member))) = id.and_then(|id| self.view.what(id)) { let line = self.view.world.map.tiles[tile].members[member].from.0; return self.go(tile, Some(line), Some(member)) }
+        // you're reading files, and don't see the graph. A folder or everything is only there, though
+        if let Some(id) = id && !self.sees_graph() && !matches!(self.view.plan.boxes[id].what, What::Folder) { self.select(Some(id), None); let to = self.settled(|v| v.aim(Some(id))); self.fly(to); return self.open_text(id, false) }
         self.remember();
         self.hide();
+        self.show_graph();
         self.select(id, None);
-        self.view.fly(self.view.aim(id), self.now);
+        let to = self.settled(|v| v.aim(id));
+        self.fly(to);
     }
 
     // goes to what it's about, and opens the whole text there
@@ -388,18 +401,19 @@ impl App {
             self.hide();
             self.mode = None;
             self.light();
-            if let Some(home) = self.home && !stay { self.view.fly(home, self.now); }
+            if let Some(home) = self.home && !stay { self.fly(home); }
             return;
         };
         self.remember();
         self.hide();
+        self.show_graph(); // the answer is on there
         if self.mode.is_none() { self.home = Some(self.view.camera); }
         self.leaf = Leaf::Here;
         if next.ask == Ask::Problem && !self.tests && self.view.problem(&next.text).is_some_and(|n| self.view.hidden(n)) { self.switch_tests(); }
         self.mode = Some(next);
         self.light();
-        let to = match self.mode.as_ref().map(|m| m.ask) { None | Some(Ask::Arrow) => return, Some(Ask::Both) => Some(self.view.aim(None)), Some(Ask::Problem) => self.view.aim_problem(), _ => self.view.aim_lit() };
-        if let Some(to) = to { self.view.fly(to, self.now); }
+        let to = match self.mode.as_ref().map(|m| m.ask) { None | Some(Ask::Arrow) => return, Some(Ask::Both) => Some(self.settled(|v| v.aim(None))), Some(Ask::Problem) => self.settled(|v| v.aim_problem()), _ => self.settled(|v| v.aim_lit()) };
+        if let Some(to) = to { self.fly(to); }
     }
 
     // from the one you're looking at, or from the first one
@@ -419,9 +433,11 @@ impl App {
     }
     fn restore(&mut self, was: Here) {
         self.hide();
+        if was.graph { self.show_graph(); }
         self.select(was.key.and_then(|k| self.view.plan.find(&k)), None);
+        if let Some((path, line)) = was.file { self.open_file(&path, Some(line), false); } // after that: choosing something scrolls to it
         if was.mode.is_some() { self.mode = was.mode; self.light(); }
-        self.view.fly(was.camera, self.now);
+        self.fly(was.camera);
     }
 
     fn ask_way(&mut self, id: Id, from: bool) {
@@ -445,8 +461,10 @@ impl App {
         };
         self.view.below = 170.0;
         self.hide();
+        self.show_graph();
         self.select(id, None);
-        self.view.fly(self.view.aim(id), self.now);
+        let to = self.settled(|v| v.aim(id));
+        self.fly(to);
     }
     fn walk_on(&mut self, on: bool) {
         let Some(walk) = &mut self.walk else { return };
@@ -473,6 +491,13 @@ impl App {
             Act::WayTo(id) => self.ask_way(id, false),
             Act::WayFrom(id) => self.ask_way(id, true),
             Act::Pin(tile) => self.pin(tile),
+            Act::Text(id) => self.open_text(id, true),
+            Act::Line(id, line) => self.click_line(id, line),
+            Act::Show(pane) => self.show_tab(pane),
+            Act::Off(pane) => self.close(pane),
+            Act::Grow(place) => self.grow(place),
+            Act::Split(id) => self.split(id),
+            Act::Edge(..) => {}
             Act::Tour(number) => {
                 let Some(name) = self.view.world.map.tours.get(number).map(|t| t.name.clone()) else { return };
                 let was = self.walk.take().map_or_else(|| self.here(), |w| w.was);
@@ -516,11 +541,15 @@ impl App {
                 self.arrange(None);
                 self.glide(&old, before);
             }
+            // the second click opens it, like on the map. Or the first one, if that's what you're reading anyway
+            Act::File(id) if self.view.plan.boxes.get(id).is_some_and(|b| b.what == What::File) && (self.view.selected == Some(id) || !self.sees_graph()) => { if self.view.selected != Some(id) { self.select_on(Leaf::Folders, Some(id), None); } self.open_text(id, false); }
             Act::File(id) => if id < self.view.plan.boxes.len() {
                 self.remember();
                 self.hide();
+                self.show_graph();
                 self.select_on(Leaf::Folders, Some(id), None);
-                self.view.fly(self.view.aim(Some(id)), self.now);
+                let to = self.settled(|v| v.aim(Some(id)));
+                self.fly(to);
             },
             Act::Folder(path, open) => { self.yours.set_fold(crate::side::panel::fold_name(&path), open); self.light(); }
             Act::Boxes(what) => self.share(what),
@@ -610,6 +639,7 @@ impl App {
         if !self.ready { return }
         self.written();
         let Some(shown) = self.yours.next_undo(back) else { return };
+        self.show_graph(); // it's about boxes and notes, so you want to see that
         if shown != self.tests { self.switch_tests(); }
         if !self.yours.undo(back) { return self.light() }
         let (old, before) = (self.view.plan.clone(), self.view.camera);
@@ -680,13 +710,6 @@ impl App {
         if let Some(tile) = map.tiles.get(tile) { self.wishes.push(Wish::Open { file: map.files[tile.file].path.clone(), line: tile.line + line }); }
     }
 
-    fn pin(&mut self, tile: usize) {
-        let Some(id) = self.view.plan.tiles.get(tile).copied().flatten() else { return };
-        self.pins.toggle(self.view.plan.key(id));
-        self.yours.pin(self.pins.keys.clone());
-        self.light();
-    }
-
     fn switch_tests(&mut self) {
         self.tests = !self.tests;
         if !self.ready { return }
@@ -753,7 +776,9 @@ impl App {
         self.view.stop();
         self.view.show(world, Rc::new(plan));
         self.view.set_problems(&self.checked);
+        if newer || first { self.files.renew(&self.view); }
         self.ready = true;
+        if first { self.lay(); self.dock.jump(); }
         self.last = None;
         // whatever the mouse was on had numbers from the old map
         self.zones.clear();
@@ -792,45 +817,40 @@ impl App {
 
     // --- drawing. true: draw again, something still moves
 
+    // what time it is. Before every click and key too: or what starts to move then, starts when the last picture was made
+    pub fn tick(&mut self, now: f64) { (self.now, self.yours.now) = (now, now); }
+
     pub fn paint(&mut self, p: &mut Painter, now: f64) -> bool {
-        (self.now, self.yours.now) = (now, now);
+        self.tick(now);
         self.catch_up();
-        self.fit();
+        let mut more = self.step_windows();
         if let Some((when, ..)) = self.due && now >= when && let Some((_, peek, x, y)) = self.due.take() { self.peek = Some((peek, x, y)); }
         let mut zones = std::mem::take(&mut self.zones);
         zones.all.clear();
         let map = self.map_frame();
         let can = self.down.is_none() && (self.moving || self.held.shift) && self.writing.is_none();
         self.view.grab = match &self.down { Some(Down::Box { id, .. }) => Some(*id), _ => self.mouse.filter(|_| can).and_then(|(x, y)| self.on_map(x, y)).and_then(|(x, y)| self.view.grab_at(x, y)) };
-        let mut more = p.inside(map, |p| {
-            p.shift = (map.x, map.y);
-            let more = self.view.paint(p, now);
-            self.draw_notes(p, &mut zones);
-            p.shift = (0.0, 0.0);
-            more
-        });
-        p.layer = 5;
+        more |= self.draw_windows(p, &mut zones, now);
         if !self.ready && self.trouble.is_none() {
             let words = p.cut(Font::Ui, 14.0, map.w - 40.0, &self.state.0);
             p.squeezed(map.x + map.w / 2.0, map.y + map.h / 2.0, crate::draw::paint::Side::Middle, Font::Ui, 14.0, map.w, if self.state.1 { GONE } else { DIM }, &words);
         }
 
-        let (steps, pins, side) = (self.strip_frame(), self.pins_frame(), self.panel_frame());
+        let (steps, side) = (self.strip_frame(), self.panel_frame());
         zones.block(p, side);
         p.fill(side, 0.0, PANEL);
         p.fill(rect(side.x, side.y, 1.0, side.h), 0.0, EDGE);
         let page = self.doc_frame();
         self.doc.draw(p, &mut zones, page);
         self.draw_leaves(p, &mut zones, side);
-        if pins.w > 0.0 { self.pins.draw(p, &mut zones, &self.view, pins); }
         if self.strip.open {
             let mut strip = std::mem::take(&mut self.strip);
             strip.draw(p, &mut zones, &self.view, &self.panel(&|_| false), steps);
             self.strip = strip;
         }
         self.draw_header(p, &mut zones);
-        self.warn(p, &mut zones, map);
-        if let Some(walk) = &self.walk && let Some(tour) = self.view.world.map.tours.iter().find(|t| t.name == walk.name) { draw_tour(p, &mut zones, tour, walk.at, map); }
+        self.warn(p, &mut zones, if self.sees_graph() { map } else { self.area() });
+        if self.sees_graph() && let Some(walk) = &self.walk && let Some(tour) = self.view.world.map.tours.iter().find(|t| t.name == walk.name) { draw_tour(p, &mut zones, tour, walk.at, map); }
 
         p.layer = 6;
         if self.search.open { self.caret = self.search.draw(p, &mut zones, self.w, self.h); }
@@ -845,7 +865,7 @@ impl App {
 
     // also when nobody sees it
     pub fn tend(&mut self, now: f64) {
-        (self.now, self.yours.now) = (now, now);
+        self.tick(now);
         self.catch_up();
         if self.until.is_some_and(|t| now >= t) { (self.until, self.state) = (None, Default::default()); }
         if self.yours.due().is_some_and(|t| now > t) { self.save(); }
@@ -855,7 +875,7 @@ impl App {
     pub fn next(&self) -> Option<f64> { [self.due.as_ref().map(|d| d.0), self.yours.due().map(|t| t + 50.0), self.until, self.updating.map(|t| t + SLOW + 1.0).filter(|&t| t > self.now)].into_iter().flatten().reduce(f64::min) }
 
     // false: it couldn't, and it tries again in a moment
-    pub fn save(&mut self) -> bool { match self.yours.write() { Ok(()) => true, Err(why) => { self.say(why, true); false } } }
+    pub fn save(&mut self) -> bool { self.keep_windows(); match self.yours.write() { Ok(()) => true, Err(why) => { self.say(why, true); false } } }
 }
 
 #[cfg(test)]
@@ -873,7 +893,7 @@ mod tests {
             (tile.file, tile.name) = (n, format!("sell{n}"));
             map.tiles.push(tile);
         }
-        Box::new(World::new(map.checked()))
+        Box::new(World::new(map.checked(), Default::default()))
     }
 
     #[test]
@@ -904,7 +924,7 @@ mod tests {
         app.resize(1600.0, 900.0);
         app.news(News::Ready(shop(&[5, 5])));
         let map = app.map_frame();
-        app.pressed(map.x + 5.0, map.bottom() - 5.0, true);
+        app.pressed(map.x + 5.0, map.bottom() - 5.0, Button::Left);
         assert!(app.busy());
         app.news(News::Ready(shop(&[5, 5, 5])));
         app.news(News::Ready(shop(&[5, 5, 5, 5]))); // only the last one counts
@@ -917,5 +937,81 @@ mod tests {
         assert!(app.trouble.is_some() && app.view.world.map.tiles.len() == 4);
         app.news(News::Ready(shop(&[5])));
         assert!(app.trouble.is_none() && app.waiting.is_none());
+    }
+
+    // until nothing moves
+    fn settle(app: &mut App) { for _ in 0..200 { let now = app.now + 16.0; app.tick(now); let more = app.step_windows(); if !more { break } } assert_eq!(app.dock.wrong(), None); }
+    // the files, each at the first line you see, place by place
+    fn files(app: &App) -> Vec<Vec<(String, usize)>> { app.dock.places().iter().map(|p| p.panes.iter().filter_map(|pane| match pane { Pane::File(id) => app.files.top(*id), _ => None }).collect()).collect() }
+
+    #[test]
+    fn a_file_comes_out_of_its_box_and_goes_anywhere() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        let texts = |lines: &[usize]| {
+            let world = shop(lines);
+            let texts = world.map.files.iter().zip(&world.map.tiles).map(|(f, t)| (f.path.clone(), t.code.join("\n"))).collect();
+            Box::new(World::new(world.map, std::sync::Arc::new(texts)))
+        };
+        app.news(News::Ready(texts(&[90, 5, 5, 5, 5, 5])));
+        let (all, id) = (app.map_frame(), |app: &App, n: usize| app.view.plan.tiles[n].unwrap());
+        let name = |n: usize| format!("src/shelf{n}/a.rs");
+        // it opens at the line you were at, in front of the graph, and takes all of its room
+        app.select(Some(id(&app, 0)), Some(40));
+        app.act(Act::Text(id(&app, 0)));
+        settle(&mut app);
+        assert!(!app.sees_graph() && files(&app) == [[(name(0), 34)]] && app.dock.graph().frame == all);
+        // Esc, and there's the graph again, with the tab next to it. Then Back and Forward know it too
+        assert!(app.step_back() && !app.step_back() && app.sees_graph());
+        settle(&mut app);
+        app.act(Act::Show(app.dock.graph().panes[1]));
+        settle(&mut app);
+        assert!(!app.sees_graph());
+        // you're reading, so a name you click opens there too, in a tab
+        app.act(Act::Go { tile: 1, line: None, member: None });
+        settle(&mut app);
+        assert_eq!(files(&app), [[(name(0), 34), (name(1), 0)]]);
+        app.travel(true);
+        assert_eq!(app.reading_at().unwrap().0, name(0));
+        // on the left, and what was behind it gets the rest
+        let first = app.dock.graph().panes[1];
+        app.drop_tab(first, all.x + 20.0, all.y + 400.0);
+        settle(&mut app);
+        // the other file is still in front of the graph, so now you see both. Esc: the graph is next to it
+        assert!(!app.sees_graph() && app.dock.shown().len() == 2 && app.step_back());
+        settle(&mut app);
+        assert!(app.sees_graph() && (app.map_frame().x - all.x - all.w / 2.0).abs() < 1.0 && (app.view.w - all.w / 2.0).abs() < 1.0);
+        // the next one goes to the files, and where you go on the map doesn't depend on what moves meanwhile
+        app.act(Act::Text(id(&app, 2)));
+        assert_eq!(files(&app)[0].iter().map(|f| f.0.clone()).collect::<Vec<_>>(), [name(0), name(2)]);
+        // once more: only that one. And a question about the map brings the graph back
+        app.act(Act::Text(id(&app, 2)));
+        settle(&mut app);
+        assert!(!app.sees_graph() && app.dock.covers().is_some());
+        app.set_mode(Some(Mode { text: "cart".into(), ..Mode::new(Ask::Text) }));
+        assert!(app.sees_graph());
+        app.set_mode(None);
+        // twice the same file, and a newer text: you go on reading at the same line
+        let Pane::File(number) = first else { panic!() };
+        app.show(first);
+        app.split(number);
+        settle(&mut app);
+        let mut newer = texts(&[90, 5, 5, 5, 5, 5]);
+        std::sync::Arc::make_mut(&mut newer.texts).entry(name(0)).and_modify(|t| t.insert_str(0, "// one\n// two\n"));
+        newer.map.tiles[0].line = 3;
+        app.view.stop();
+        app.news(News::Ready(newer));
+        assert_eq!(files(&app)[1], [(name(0), 36)]);
+        // the Block View comes next to the graph. Close it, and P only brings it back
+        for _ in 0..2 { app.pin(3); settle(&mut app); assert!(app.dock.sees(Pane::Blocks) && app.blocks.keys.len() == 1); app.close(Pane::Blocks); }
+        app.pin(3);
+        app.pin(3);
+        assert!(app.dock.home(Pane::Blocks).is_none() && app.blocks.keys.is_empty());
+        // it all closes, and then it looks like it did
+        for _ in 0..4 { if let Some(pane) = app.dock.places().iter().flat_map(|p| &p.panes).copied().find(|p| *p != Pane::Graph) { app.act(Act::Off(pane)); settle(&mut app); } }
+        assert!(app.map_frame() == all && !app.close_tab());
+        app.act(Act::Off(Pane::File(77)));
+        app.act(Act::Line(3, 9999));
+        app.act(Act::Split(5));
     }
 }

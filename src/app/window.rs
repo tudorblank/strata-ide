@@ -11,7 +11,8 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::app::{Cursor, Held, Press, Wish};
-use crate::app::desk::{Button, Desk};
+use crate::app::desk::Desk;
+use crate::app::Button;
 use crate::git;
 use crate::draw::fonts::{Font, Fonts};
 use crate::draw::gpu::Screen;
@@ -178,6 +179,7 @@ impl ApplicationHandler<Event> for Shell {
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
+        self.desk.tick(self.now());
         match event {
             Event::Of(id, news) => self.desk.news(id, news),
             Event::Picked(folder) => { self.picking = false; if let Some(folder) = folder { self.desk.open(&folder); } }
@@ -188,6 +190,7 @@ impl ApplicationHandler<Event> for Shell {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let scale = self.scale();
+        self.desk.tick(self.now());
         match event {
             WindowEvent::CloseRequested => self.desk.quit(),
             WindowEvent::RedrawRequested => { self.paint(); self.grant(events); return }

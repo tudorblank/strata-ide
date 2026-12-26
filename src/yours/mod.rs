@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dock::Plan;
 use crate::map::data::Since;
 use crate::places;
 use crate::view::layout::{check, Memory, Own};
@@ -33,6 +34,7 @@ struct Kept {
     tests: Memory,
     places: Vec<(String, Option<usize>)>,
     pins: Vec<String>,
+    windows: Option<Plan>, // which tabs are open, and where
     since: Since,
     read: Vec<u64>,
     notes: Vec<Note>,
@@ -278,6 +280,9 @@ impl Yours {
     pub fn pins(&self) -> &[String] { &self.kept.pins }
     pub fn pin(&mut self, keys: Vec<String>) { self.kept.pins = keys; self.keep(); }
 
+    pub fn windows(&self) -> Option<&Plan> { self.kept.windows.as_ref() }
+    pub fn put_windows(&mut self, plan: Plan) { if self.kept.windows.as_ref() != Some(&plan) { self.kept.windows = Some(plan); self.keep(); } }
+
     // is this section open? None: you never touched it
     pub fn fold(&self, name: &str) -> Option<bool> { self.kept.folds.get(name).copied() }
     pub fn set_fold(&mut self, name: String, open: bool) { self.kept.folds.insert(name, open); self.keep(); }
@@ -374,6 +379,7 @@ fn read(file: &Path) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::Kept as Tab;
 
     fn place(name: &str) -> PathBuf { std::env::temp_dir().join(format!("strata-{name}-{}", std::process::id())).join("shop.json") }
     fn note(text: &str) -> Note { Note { text: text.into(), wide: sticky::WIDE, k: 1.0, ..Note::default() } }
@@ -387,10 +393,13 @@ mod tests {
         assert!(it.said().is_none());
         it.add_note(note("ask about the cart\nă"));
         it.set_fold("Calls".into(), false);
+        let plan = Plan::Split(false, vec![(0.6, Plan::Place(vec![Tab::Graph], 0)), (0.4, Plan::Place(vec![Tab::File("src/cart.rs".into(), 12)], 0))]);
+        it.put_windows(plan.clone());
         assert!(it.pending() && it.write().is_ok());
         // you didn't save, and it stopped: it's back, and still not saved
         let mut again = open();
         assert!(again.pending() && again.notes() == it.notes() && again.fold("Calls") == Some(false));
+        assert_eq!(again.windows(), Some(&plan));
         assert!(again.said().is_some_and(|s| !s.1));
         assert!(again.commit().is_ok() && !again.pending());
         let mut saved = open();

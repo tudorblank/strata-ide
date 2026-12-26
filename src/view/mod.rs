@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
+use crate::draw::motion::ease;
 use crate::draw::fonts::Font;
 use crate::draw::ink::{ACCENT, COLORS, FRESH, GONE, GREY, IN, OUT, WHITE};
 use crate::draw::paint::{color, Color, curve, on_curve, Painter, Point, Rect, rect, Side};
@@ -180,6 +181,8 @@ impl View {
         let label = |&f: &Id| { let r = self.rect(f); self.openness(f) > 0.5 && rect(r.x, r.y - 20.0, r.w, 20.0).has(x, y) };
         let mut at = plan.folders.iter().copied().find(|&f| inside(f)).or_else(|| plan.folders.iter().copied().find(label))?;
         while self.openness(at) > 0.5 && let Some(next) = plan.boxes[at].children.iter().copied().find(|&c| inside(c)) { at = next; }
+        // the parts of a type always fill it, so they don't go anywhere without it
+        if plan.boxes[at].what == What::Block && let Some(up) = plan.boxes[at].parent && !plan.boxes[up].own { at = up; }
         Some(at)
     }
     // put next to others, it lines up with them
@@ -278,7 +281,7 @@ impl View {
         self.frame += 1;
         if let Some((_, start)) = self.was {
             let t = ((now - start) / ASIDE_TIME).clamp(0.0, 1.0);
-            self.eased = 1.0 - (1.0 - t).powi(3);
+            self.eased = ease(t);
             if t >= 1.0 { self.was = None; } else { more = true; }
         }
         self.around = self.grab.or(self.hover.at).map_or(Vec::new(), |id| plan.up(id).collect());

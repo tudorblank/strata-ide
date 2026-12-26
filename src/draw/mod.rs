@@ -3,4 +3,5 @@
 pub mod fonts;
 pub mod gpu;
 pub mod ink;
+pub mod motion;
 pub mod paint;

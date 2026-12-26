@@ -58,7 +58,7 @@ impl View {
     pub fn box_of(&self, at: At) -> Option<Id> {
         match at {
             At::Line { tile, .. } | At::Tile(tile) => self.plan.tiles[tile],
-            At::Block(tile) => self.plan.tiles[tile].map(|id| self.plan.boxes[id].parent.filter(|&up| self.plan.boxes[up].what == What::Block).unwrap_or(id)),
+            At::Block(tile) => self.plan.tiles[tile].map(|id| self.plan.boxes[id].parent.filter(|&up| { let b = &self.plan.boxes[up]; b.what == What::Block && b.parent.is_some_and(|u| self.plan.boxes[u].what == What::Type) }).unwrap_or(id)),
             At::File(file) | At::Changed(file) => self.plan.folders.iter().flat_map(|&f| &self.plan.boxes[f].children).copied().find(|&b| self.plan.boxes[b].file == file),
             At::Away => None,
         }

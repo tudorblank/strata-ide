@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 
-use crate::git::Texts;
+use crate::map::data::Texts;
 use crate::map::intro;
 use crate::map::data::{Arrow, Begin, Broken, By, File, Halt, Hold, Kind, Later, Link, Map, Member, Page, Place, Stop, Tile, Tour, When, IMPLEMENTS, MAKE};
 use crate::read::files;

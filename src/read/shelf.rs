@@ -63,7 +63,7 @@ fn mend(last: &Arc<Facts>, saved: &str, line: usize, why: String) -> (Arc<Facts>
     let wrong: Vec<&Part> = parts.iter().zip(&groups).filter(|(_, g)| !good.contains(g)).map(|(p, _)| p).collect();
     let near = wrong.iter().any(|p| p.new.0 < line && line <= p.new.1.max(p.new.0 + 1));
     let line = if near { line } else { wrong.first().map_or(line, |p| p.new.0 + 1) };
-    (best.unwrap_or_else(|| last.clone()), Late { why, line, old: still, shift })
+    (best.unwrap_or_else(|| last.clone()), Late { why, line, old: still, shift, text: saved.into() })
 }
 
 fn parts(last: &Facts, old: &[String], new: &[String]) -> Vec<Part> {

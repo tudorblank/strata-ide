@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::changes::compare::Uses;
-use crate::git::Texts;
+use crate::map::data::Texts;
 
 // How the project was when you last looked at it. A copy of its Rust files, in Strata's own memory/: your project isn't
 // touched, and it works without git too

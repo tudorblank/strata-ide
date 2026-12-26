@@ -419,6 +419,9 @@ pub enum Since {
     At(String, String), // a commit, a branch or a tag, and what to call it
 }
 
+// a file's path, and what's in it
+pub type Texts = BTreeMap<String, String>;
+
 // a file with something in it that can't be read yet
 #[derive(Clone, Debug, PartialEq)]
 pub struct Late {
@@ -426,6 +429,7 @@ pub struct Late {
     pub line: usize, // of the file, from 1
     pub old: Vec<(usize, usize)>, // these lines are still the old ones, from 0. Nothing in between: something new belongs there
     pub shift: Vec<(usize, isize)>, // from this line on, it's so many lines further in the file
+    pub text: String, // what's really in the file
 }
 
 impl Late {
