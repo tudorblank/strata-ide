@@ -5,8 +5,8 @@ use super::*;
 impl App {
     pub(super) fn on_map(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (self.sees_graph() && !self.search.open && map.has(x, y) && self.zones.at(x, y).is_none()).then_some((x - map.x, y - map.y)) }
 
-    // a note is no reason not to zoom
-    fn over_note(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (!self.search.open && self.zones.at(x, y).is_some_and(|z| matches!(z.act, Act::Note(_) | Act::NoteOff(_) | Act::NoteInk(..) | Act::NoteSize(..)))).then_some((x - map.x, y - map.y)) }
+    // a note is no reason not to zoom, and the box you write in isn't either
+    fn over_note(&self, x: f64, y: f64) -> Option<(f64, f64)> { let map = self.map_frame(); (!self.search.open && self.zones.at(x, y).is_some_and(|z| matches!(z.act, Act::Note(_) | Act::NoteOff(_) | Act::NoteInk(..) | Act::NoteSize(..) | Act::Stop | Act::Widen) || matches!(z.act, Act::Write(id) if self.boxed == Some(id)))).then_some((x - map.x, y - map.y)) }
 
     pub fn moved(&mut self, x: f64, y: f64) {
         let (before, map) = (self.mouse.replace((x, y)), self.map_frame());
@@ -59,6 +59,7 @@ impl App {
                 if ey < 0 { self.hang = Some((note, to[3])); }
                 return;
             }
+            Some(Down::Text { .. }) => return self.drag_text(x, y),
             Some(Down::Edge { split, number }) => { let (split, number) = (*split, *number); if let Some(down) = self.dock.edges.iter().find(|e| e.split == split && e.number == number).map(|e| e.down) { self.dock.drag(split, number, if down { y } else { x }); } return }
             Some(Down::Tab { x: px, y: py, moved, .. }) => { if (x - *px).hypot(y - *py) > 6.0 { *moved = true; } return }
             Some(Down::Bar(what, last)) => { let (what, by) = (*what, y - *last); *last = y; self.slide(what).drag(by); return }
@@ -133,6 +134,7 @@ impl App {
         let left = button == Button::Left;
         self.moved(x, y);
         self.hide();
+        self.jump = None;
         if self.ready && !self.search.open && let Some(id) = self.dock.at(x, y).map(|p| p.id) { self.dock.focus = id; }
         let map = self.map_frame();
         let zone = self.zones.at(x, y).cloned();
@@ -141,7 +143,13 @@ impl App {
             if mine != Some(w.note) { self.written(); return } // a click next to it: done
             if matches!(zone.as_ref().map(|z| &z.act), Some(Act::Note(_))) && w.over(x - map.x, y - map.y) { self.clicked = Some((x - map.x, y - map.y)); return }
         }
+        // in a text you write. Anywhere else, the keys are for the map again
+        let text = zone.as_ref().map(|z| z.act.clone());
+        if !matches!(text, Some(Act::Write(_) | Act::Seek(_) | Act::Drag(_) | Act::Stop | Act::Widen | Act::Stays(..) | Act::Edge(..) | Act::Save | Act::Undo(_))) && !self.just_opened() && button != Button::Middle { self.leave_box(); (self.in_text, self.finder.focus) = (false, false); }
         if let Some(zone) = zone {
+            // the wheel and the middle button are for the map, also there
+            if button == Button::Middle && matches!(zone.act, Act::Write(id) if self.boxed == Some(id)) { self.view.stop(); self.down = Some(Down::Map { x, y, moved: false, camera: self.view.camera, left }); return }
+            if left && let Act::Write(id) = zone.act { return self.press_text(id, x, y) }
             if button == Button::Middle && let Act::Show(pane) = zone.act { self.down = Some(Down::Zone(Zone { act: Act::Off(pane), ..zone })); return }
             if left {
                 self.down = Some(match zone.act {
@@ -178,6 +186,8 @@ impl App {
     pub fn released(&mut self, x: f64, y: f64) {
         match self.down.take() {
             Some(Down::Edge { .. }) => self.keep_windows(),
+            // only a click: what's that on the map?
+            Some(Down::Text { id, by: typing::By::Letter, moved: false, .. }) if !(self.held.shift || self.held.alt) => self.click_text(id),
             Some(Down::Tab { pane, moved: true, .. }) => self.drop_tab(pane, x, y),
             Some(Down::Tab { pane, .. }) => self.act(Act::Show(pane)),
             Some(Down::Zone(zone)) => if self.zones.at(x, y).is_some_and(|z| z.act == zone.act || matches!((&z.act, &zone.act), (Act::Show(a), Act::Off(b)) if a == b)) { self.act(zone.act); },
@@ -198,7 +208,11 @@ impl App {
             return match self.view.badges.iter().find(|b| b.id == id).and_then(|b| b.one) { Some(one) => self.look_at(one), None => self.select(Some(id), None) }
         }
         if let Some((to, _)) = hit.chip { if to.is_some() { self.go_box(to); } return }
-        if let Some(l) = self.view.link(&hit).copied() { return self.go(l.to, Some(l.target), l.member) }
+        // one more, or one less. Next to everything it does nothing: a click that just misses shouldn't cost you what you picked
+        if self.held.ctrl { self.tapped = None; if let Some(id) = hit.at { self.pick(id); } return }
+        // code: twice, and you write there
+        if let Some(id) = hit.at.filter(|&id| self.view.plan.is_tile(id)) && self.twice(Some(id)) { let at = self.cell_at(id, x, y); return self.write_here(id, Some(at)) }
+        if let Some(l) = self.view.link(&hit).copied() { return self.soon(l.to, l.target, l.member) }
         if let Some((from, to)) = hit.arrow {
             // the end of an arrow: a line of code stands for its function
             let key = |end| match end { crate::view::End::Box(id) | crate::view::End::Line(id, _) => self.view.plan.key(id).to_string() };
@@ -206,11 +220,12 @@ impl App {
             return self.set_mode(Some(mode));
         }
         match (hit.member, hit.at) {
-            (Some(member), _) => { if self.twice(Some(member)) { self.click_open(member); } else { self.select(Some(member), None); } }
+            (Some(member), _) => self.select(Some(member), None),
             (_, None) => self.select(None, None),
-            // a file opens as text, next to where it is. A function too, but only if you click twice right after each other: you can be reading it
+            // a file opens as text, next to where it is
+            // you picked more than one: a click is only that one again
+            (_, Some(id)) if !self.view.picked.is_empty() => self.select(Some(id), None),
             (_, Some(id)) if self.view.selected == Some(id) && self.view.plan.boxes[id].what == What::File => self.click_open(id),
-            (_, Some(id)) if self.twice(Some(id)) && self.view.plan.is_tile(id) && self.view.openness(id) > 0.9 => self.click_open(id),
             // the first click only selects it, and the map stays where it is. The next one goes there, unless you're already reading it
             (_, Some(id)) if self.view.selected == Some(id) && !(self.view.plan.is_tile(id) && self.view.openness(id) > 0.9) => self.go_box(Some(id)),
             (_, id) => self.select(id, None),
@@ -232,13 +247,14 @@ impl App {
             }
         }
         else if let Some((sx, sy)) = self.on_map(x, y).or_else(|| self.over_note(x, y)) {
-            self.view.stop();
-            self.view.zoom_at(sx, sy, (-dy.clamp(-240.0, 240.0) * 0.0018).exp());
-            if matches!(self.down, Some(Down::Box { .. } | Down::Note { .. } | Down::Size { moved: true, .. })) { self.moved(x, y); } // what's in your hand stays there
+            // you write in a box: then it scrolls, like in any editor. With Ctrl it's still the zoom
+            if self.box_here().is_some() && !held.ctrl { self.view.land(); self.view.scroll(dx, dy); }
+            else { self.view.stop(); self.view.zoom_at(sx, sy, (-dy.clamp(-240.0, 240.0) * 0.0018).exp()); }
+            if matches!(self.down, Some(Down::Text { .. } | Down::Box { .. } | Down::Note { .. } | Down::Size { moved: true, .. })) { self.moved(x, y); } // what's in your hand stays there
         }
         self.hide();
     }
-    pub fn pinch(&mut self, by: f64) { if let Some((x, y)) = self.mouse.and_then(|(x, y)| self.on_map(x, y)) { self.hide(); self.view.stop(); self.view.zoom_at(x, y, (1.0 + by).clamp(0.5, 2.0)); } }
+    pub fn pinch(&mut self, by: f64) { if let Some((x, y)) = self.mouse.and_then(|(x, y)| self.on_map(x, y).or_else(|| self.over_note(x, y))) { self.hide(); self.view.stop(); self.view.zoom_at(x, y, (1.0 + by).clamp(0.5, 2.0)); } }
     pub fn side_button(&mut self, back: bool) { if self.ready && !self.search.open { self.travel(back); } }
 
     pub fn key(&mut self, key: Press, held: Held) {
@@ -247,6 +263,8 @@ impl App {
         if key == Press::F8 && self.ready && !self.search.open && self.writing.is_none() { return self.next_problem(!held.shift) }
         if self.search.open { return self.key_in_search(key, held) }
         if self.writing.is_some() { return self.key_in_note(key, held) }
+        if self.finds() { return self.key_in_find(key, held) }
+        if let Some(id) = self.pen() && self.key_in_text(id, key, held) { return }
         if held.ctrl && self.ready { match key { Press::Char('z') => return self.undo(!held.shift), Press::Char('y') => return self.undo(false), Press::Char('s') => return self.act(Act::Save), _ => {} } }
         if key == Press::Escape && matches!(self.down, Some(Down::Tab { .. })) { self.down = None; return }
         if key == Press::Escape && matches!(self.down, Some(Down::Box { .. })) { (self.down, self.view.moving) = (None, None); return } // it stays where it was
@@ -326,7 +344,7 @@ impl App {
         if self.down.is_none() && let Some(Act::NoteSize(_, edge)) = self.zones.at(x, y).map(|z| &z.act) { return Cursor::Size(*edge) }
         if matches!(self.zones.at(x, y).map(|z| &z.act), Some(Act::Note(_))) { let map = self.map_frame(); return if self.writing.as_ref().is_some_and(|w| w.over(x - map.x, y - map.y)) { Cursor::Text } else { Cursor::Grab } }
         if self.view.grab.is_some() { return Cursor::Grab }
-        if let Some(zone) = self.zones.at(x, y) { return if self.search.open && zone.act == Act::None { Cursor::Text } else if matches!(zone.act, Act::None | Act::CloseSearch | Act::Drag(_) | Act::Line(..) | Act::Show(_)) { Cursor::Arrow } else { Cursor::Hand } }
+        if let Some(zone) = self.zones.at(x, y) { return if self.search.open && zone.act == Act::None { Cursor::Text } else if matches!(zone.act, Act::Write(_) | Act::Seek(crate::ui::Seek::Field(_))) { Cursor::Text } else if matches!(zone.act, Act::None | Act::CloseSearch | Act::Drag(_) | Act::Show(_)) { Cursor::Arrow } else { Cursor::Hand } }
         if self.on_map(x, y).is_none() { return Cursor::Arrow }
         let hover = &self.view.hover;
         if hover.at.is_some() || hover.arrow.is_some() || hover.chip.is_some_and(|c| c.0.is_some()) { Cursor::Hand } else { Cursor::Grab }

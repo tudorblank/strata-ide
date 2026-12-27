@@ -101,6 +101,26 @@ impl View {
         for &from in links.called_by.iter().chain(&links.waited_by).chain(&links.errors_by).chain(&links.used_by) { add(from, tile, false); }
     }
 
+    // What you picked by hand: only the arrows between those, one for each pair and way. And how many of them are in a closed box
+    pub fn light_picked(&mut self) {
+        let (plan, world) = (self.plan.clone(), self.world.clone());
+        // a function in a file you picked too is its own one: the smallest one counts
+        let mut all: Vec<(Id, Vec<usize>)> = self.picked.iter().map(|&id| (id, self.tiles_in(id))).collect();
+        all.sort_by_key(|one| std::cmp::Reverse(one.1.len()));
+        let owner: HashMap<usize, Id> = all.iter().flat_map(|(id, tiles)| tiles.iter().map(|&t| (t, *id))).collect();
+        let mut seen = HashSet::new();
+        for (from, tiles) in &all {
+            for &tile in tiles.iter().filter(|t| owner.get(t) == Some(from)) {
+                for l in &world.map.tiles[tile].links {
+                    let Some(&to) = owner.get(&l.to).filter(|&&to| !plan.up(to).any(|up| up == *from) && !plan.up(*from).any(|up| up == to)) else { continue };
+                    if seen.insert((*from, to)) { self.lines.push(Line { from: if plan.is_tile(*from) { End::Line(*from, l.line) } else { End::Box(*from) }, to: End::Box(to), out: true, step: 0, dash: false }); }
+                }
+            }
+        }
+        if self.quiet { return }
+        for &id in &self.picked { for up in plan.up(id).skip(1) { *self.spread.entry(up).or_default() += 1; } }
+    }
+
     // all of these, with every arrow between them
     // `passed`: also a dashed line from who only passes one on
     fn light_steps(&mut self, steps: &Steps, out: bool, passed: bool) {

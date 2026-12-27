@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::map::data::{Kind, Link, Map, Member, Tile};
 
 // Splits code into colored parts. Names that lead somewhere get the color of what they lead to;
@@ -63,20 +65,28 @@ fn next(line: &[char]) -> usize {
 }
 
 // for every line, its parts
-pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> { parts(&tile.code, Some((tile, map))) }
-// the same for lines that aren't in any box: what's between them in a file
-pub fn plain(lines: &[String]) -> Vec<Vec<Part>> { parts(lines, None) }
+pub fn colorize(tile: &Tile, map: &Map) -> Vec<Vec<Part>> { let mut brush = Brush { tile: Some((tile, map)), ..Brush::default() }; brush.top = tile.kind == Kind::Fn; tile.code.iter().map(|code| brush.line(code)).collect() }
 
-fn parts(code: &[String], tile: Option<(&Tile, &Map)>) -> Vec<Vec<Part>> {
-    let (links, members) = tile.map_or((&[][..], &[][..]), |(t, _)| (&t.links[..], &t.members[..]));
-    let mut open: Option<Vec<char>> = None; // what ends the comment or text we're inside of
-    let mut own = false; // is the tile's own name colored yet
-    let mut after = false;
-    let mut top = tile.is_some_and(|(t, _)| t.kind == Kind::Fn); // still in its first lines, before the {
-    code.iter().enumerate().map(|(number, code)| {
+// Colors one line after the other. A comment or a text can go on in the next one
+#[derive(Default)]
+pub struct Brush<'a> {
+    tile: Option<(&'a Tile, &'a Map)>,
+    pub names: Option<&'a HashMap<String, usize>>, // lines that aren't on the map: names we know from elsewhere, and their color
+    pub open: Open,
+    number: usize, // of the line
+    own: bool, // is the tile's own name colored yet
+    after: bool,
+    top: bool, // still in its first lines, before the {
+}
+pub type Open = Option<Vec<char>>; // what ends the comment or text we're inside of
+
+impl Brush<'_> {
+    pub fn line(&mut self, code: &str) -> Vec<Part> {
+        let (links, members) = self.tile.map_or((&[][..], &[][..]), |(t, _)| (&t.links[..], &t.members[..]));
         let line: Vec<char> = code.chars().collect();
         let mut parts: Vec<Part> = Vec::new();
         let mut at = 0;
+        let mut new = None; // `fn`, and then its name
         let mut add = |at: &mut usize, end: usize, color: usize, link: Option<usize>| {
             let text: String = line[*at..end].iter().collect();
             match parts.last_mut() {
@@ -86,42 +96,45 @@ fn parts(code: &[String], tile: Option<(&Tile, &Map)>) -> Vec<Vec<Part>> {
             *at = end;
         };
         while at < line.len() {
-            if let Some(ending) = &open {
+            if let Some(ending) = &self.open {
                 let color = if ending[0] == '*' { COMMENT } else { TEXT };
                 let ends = |i: usize| line[i..].starts_with(ending) && !(ending.len() == 1 && i > 0 && line[..i].iter().rev().take_while(|&&c| c == '\\').count() % 2 == 1);
                 let Some(end) = (at..line.len()).find(|&i| ends(i)) else { add(&mut at, line.len(), color, None); break };
                 let end = end + ending.len();
                 add(&mut at, end, color, None);
-                open = None;
+                self.open = None;
                 continue;
             }
             let end = at + next(&line[at..]).max(1);
             let text: String = line[at..end].iter().collect();
-            let link = links.iter().position(|l| l.line == number && l.start == at);
-            if let Some(member) = members.iter().find(|m| m.at == Some((number, at))) { add(&mut at, end, member_color(member), None); }
-            else if let Some((link, (_, map))) = link.zip(tile) {
+            let link = links.iter().position(|l| l.line == self.number && l.start == at);
+            if let Some(member) = members.iter().find(|m| m.at == Some((self.number, at))) { add(&mut at, end, member_color(member), None); }
+            else if let Some((link, (_, map))) = link.zip(self.tile) {
                 let l = &links[link];
                 let end = l.end.max(at + 1).min(line.len());
                 add(&mut at, end, link_color(&text, l, map), Some(link));
             }
             else if text.starts_with("//") { add(&mut at, end, COMMENT, None); }
-            else if text == "/*" { add(&mut at, end, COMMENT, None); open = Some(vec!['*', '/']); }
+            else if text == "/*" { add(&mut at, end, COMMENT, None); self.open = Some(vec!['*', '/']); }
             else if text.ends_with('"') {
                 let hashes = text.matches('#').count();
                 add(&mut at, end, TEXT, None);
-                open = Some(std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect());
+                self.open = Some(std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect());
             }
             else if (text.ends_with('\'') && text.len() > 1) || text.starts_with(|c: char| c.is_ascii_digit()) { add(&mut at, end, TEXT, None); }
             // `&mut` in a signature: it can change what you give it
-            else if text == "mut" && top && after_reference(&line[..at]) { add(&mut at, end, CHANGES, None); }
+            else if text == "mut" && self.top && after_reference(&line[..at]) { add(&mut at, end, CHANGES, None); }
             else if keyword(&text) { add(&mut at, end, KEYWORD, None); }
-            else if let Some((tile, _)) = tile.filter(|(t, _)| !own && after && text == t.name) { add(&mut at, end, kind_color(tile.kind), None); own = true; }
+            else if let Some((tile, _)) = self.tile.filter(|(t, _)| !self.own && self.after && text == t.name) { add(&mut at, end, kind_color(tile.kind), None); self.own = true; }
+            else if let Some(color) = self.names.and_then(|names| new.filter(|_| !text.trim().is_empty()).or_else(|| names.get(&text).copied())) { add(&mut at, end, color, None); }
             else { add(&mut at, end, PLAIN, None); }
-            after |= keyword(&text);
+            self.after |= keyword(&text);
+            if !text.trim().is_empty() { new = match text.as_str() { "fn" => Some(FN), "struct" | "enum" | "trait" | "type" | "union" => Some(TYPE), "const" | "static" => Some(VALUE), _ => None }; }
         }
-        if after && code.trim_end().ends_with(['{', ';']) { top = false; }
+        if self.after && code.trim_end().ends_with(['{', ';']) { self.top = false; }
+        self.number += 1;
         parts
-    }).collect()
+    }
 }
 
 // & or &'a, with a space behind it

@@ -47,6 +47,7 @@ impl App {
         let past = (self.now - self.stepped).clamp(0.0, 40.0);
         self.stepped = self.now;
         self.lay();
+        self.step_box();
         let (whole, was) = (self.sees_all() && !self.view.flies(), (self.view.w, self.view.h));
         let mut more = self.dock.glide(past);
         more |= self.files.step(past, &self.dock);
@@ -54,6 +55,8 @@ impl App {
         if whole && was != (self.view.w, self.view.h) { self.view.camera = self.view.aim(None); }
         // where that tab would go. It glides from one place to the next
         let spot = match (&self.down, self.mouse) { (Some(Down::Tab { pane, moved: true, .. }), Some((x, y))) => self.dock.spot(*pane, x, y), _ => None };
+        more |= self.drag_further(past);
+        self.look_in_file();
         self.hint = spot.map(|(_, to)| {
             let near = 1.0 - (-past / HINT).exp();
             let from = self.hint.filter(|h| h.w >= 8.0 && to.w >= 8.0).unwrap_or(to);
@@ -83,9 +86,11 @@ impl App {
     pub(super) fn show_graph(&mut self) { self.show(Pane::Graph); }
     pub(super) fn show(&mut self, pane: Pane) {
         if pane != Pane::Graph { self.written(); }
+        self.leave_box();
         self.hide();
         self.dock.show(pane);
         if let Pane::File(id) = pane { self.files.using(id); }
+        (self.in_text, self.wrote, self.touched) = (matches!(pane, Pane::File(_)), false, self.now);
         self.lay();
         self.keep_windows();
     }
@@ -108,18 +113,21 @@ impl App {
         self.dock.places().into_iter().filter(|p| p.id != graph).filter_map(|p| used(p).map(|u| (u, p.id))).max().map_or(graph, |p| p.1)
     }
     // This file, at this line. `more`: is it there already? Then only that one
-    pub(super) fn open_file(&mut self, path: &str, line: Option<usize>, more: bool) {
+    pub fn open_file(&mut self, path: &str, line: Option<usize>, more: bool) {
         self.written();
+        self.leave_box();
         self.hide();
+        (self.in_text, self.wrote, self.touched) = (true, false, self.now); // you can write right away
         if let Some(id) = self.files.find(path, &self.dock) {
             let pane = Pane::File(id);
+            let line = line.map(|l| self.files.now(path, l));
             let there = self.dock.sees(pane) && line.is_none_or(|l| self.files.is_at(id, l));
             if let Some(line) = line { self.files.show(id, line); }
             if more && there && let Some(place) = self.dock.home(pane).map(|p| p.id) { if self.dock.alone != Some(place) { self.grow(place); } } else { self.show(pane); }
             return
         }
         let (to, flies) = (self.room(), self.sees_graph());
-        let Some(id) = self.files.open(&self.view, path, line, flies) else { return };
+        let Some(id) = self.files.open(&self.view, path, line, flies) else { return self.say_opened() };
         let at = self.dock.place(to).map_or(0, |p| p.at + 1);
         self.dock.put(Pane::File(id), Spot::Tab(to, at), 0.5);
         self.lay();
@@ -151,12 +159,14 @@ impl App {
 
     pub(super) fn close(&mut self, pane: Pane) {
         self.hide();
+        // it's the last one of a file that isn't saved: that's asked first
+        if let Pane::File(id) = pane && self.files.dirty(id) && self.files.many(self.files.path(id), &self.dock) < 2 { self.asks = Some(pane); return }
         self.dock.close(pane);
         self.lay();
         self.keep_windows();
     }
     // Ctrl W, and Ctrl Tab. false: there's no tab here for that, so it's about the whole project
-    pub fn close_tab(&mut self) -> bool { let pane = self.dock.focused().front(); let mine = self.ready && pane != Pane::Graph && !self.search.open; if mine { self.close(pane); } mine }
+    pub fn close_tab(&mut self) -> bool { if self.box_here().is_some() { self.stop_writing(); return true } let pane = self.dock.focused().front(); let mine = self.ready && pane != Pane::Graph && !self.search.open; if mine { self.close(pane); } mine }
     pub fn next_tab(&mut self, on: bool) -> bool {
         if !self.ready || self.search.open || !self.dock.step(on) { return false }
         self.show(self.dock.focused().front());
@@ -226,9 +236,10 @@ impl App {
 
     // --- clicks and keys
 
-    pub(super) fn click_line(&mut self, id: u64, line: usize) {
-        if self.just_opened() { return } // the second half of a double click
-        let Some((tile, line)) = self.files.click(id, line) else { return };
+    // where the cursor is now, on the map
+    pub(super) fn click_text(&mut self, id: u64) {
+        if self.boxed == Some(id) { if self.held.ctrl && let Some((tile, line, member)) = self.files.link(&self.view, id) { self.go(tile, Some(line), member); } return }
+        let Some((tile, line)) = self.files.piece_here(id) else { return };
         if let Some(id) = self.view.plan.tiles.get(tile).copied().flatten() { self.select(Some(id), Some(line)); }
     }
     pub(super) fn click_open(&mut self, id: Id) { self.opened = self.now; self.open_text(id, true); }
@@ -279,6 +290,8 @@ impl App {
             more = p.inside(map, |p| {
                 p.shift = (map.x, map.y);
                 let more = self.view.paint(p, now);
+                p.layer = 4; // like the names
+                self.draw_box_tools(p, zones, map);
                 self.draw_notes(p, zones);
                 p.shift = (0.0, 0.0);
                 more
@@ -294,13 +307,21 @@ impl App {
             let mut list = vec![one.front];
             if self.files.flies(one.front) {
                 list = one.before.filter(|b| !one.graph && !self.files.flies(*b)).into_iter().collect();
-                if let Pane::File(id) = one.front { self.files.put(id, body); }
+                if let Pane::File(id) = one.front { self.files.put(id, body, self.view.char_width); }
             }
             for pane in &list {
                 match *pane {
                     Pane::Graph => {}
                     Pane::Blocks => self.blocks.draw(p, zones, &self.view, body),
-                    Pane::File(id) => { self.files.put(id, body); self.files.draw(p, zones, &self.view, id, self.sees_graph()); }
+                    Pane::File(id) => {
+                        self.files.put(id, body, self.view.char_width);
+                        let (pen, linked) = (self.pen(), self.sees_graph());
+                        let found: &[std::ops::Range<usize>] = if self.finder.open && self.dock.focused().id == one.id { &self.finder.found } else { &[] };
+                        let pencil = Pencil { here: pen == Some(id), caret: self.blinks(), jumps: self.held.ctrl, half: &self.half, found };
+                        let caret = self.files.draw(p, zones, &self.view, id, linked, &pencil);
+                        if pen == Some(id) && let Some(caret) = caret { self.caret = caret; }
+                        if self.finder.open && self.dock.focused().id == one.id && let Some(now) = self.files.cursors(id).map(|c| c.1.main().range()) && let Some(caret) = self.finder.draw(p, zones, body, &now, self.blinks()) { self.caret = caret; }
+                    }
                 }
             }
             if list.is_empty() && !one.graph { zones.block(p, body); p.fill(body, 0.0, PANEL); }
@@ -318,7 +339,7 @@ impl App {
                 Pane::Graph => ("Graph View".into(), "Everything on one map. It’s always there".into()),
                 Pane::Blocks => ("Block View".into(), "The functions and types you keep open".into()),
                 Pane::File(id) => (files.name(id), files.path(id).into()),
-            });
+            }, &|pane| matches!(pane, Pane::File(id) if files.dirty(id)));
             if r.x > area.x + 1.0 { p.fill(rect(r.x, r.y, 1.0, r.h), 0.0, EDGE); }
             if r.y > area.y + 1.0 { p.fill(rect(r.x, r.y, r.w, 1.0), 0.0, EDGE); }
         }

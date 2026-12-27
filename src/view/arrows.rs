@@ -14,10 +14,10 @@ pub(super) struct Drawn { points: [Point; 4], from: End, to: End, on: On, faint:
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub(super) enum On { Ground, Folder, All }
 
-// Of the lines you can see, the first ones are clear, and then it's less and less
-const CLEAR: f64 = 10.0;
-const FAINT: f64 = 30.0;
-const LEAST: f64 = 0.12;
+// Of the lines you can see, the first ones are clear, and then it's less and less. A map with all of them says nothing
+const CLEAR: f64 = 7.0;
+const FAINT: f64 = 16.0;
+const LEAST: f64 = 0.0; // and then nothing at all, until you point at one of its ends
 fn share(place: f64) -> f64 { (1.0 - (place - CLEAR) / (FAINT - CLEAR)).clamp(LEAST, 1.0) }
 
 // Lines (from, to, how often) in the order you should notice them: what's used most first, and then the short ones, because
@@ -36,23 +36,17 @@ struct Shown { line: Ranked, share: f64, mine: bool }
 // a name at the edge, for an arrow that leaves the screen. No box: "12 more"
 pub(super) struct Chip { pub to: Option<Id>, text: String, pub out: bool, away: bool, kind: Option<Kind>, at: f64, pub place: Rect, lines: Vec<(End, Line)> }
 
-// how long the pieces of a line are, and the holes. None: it has no holes
-struct Dash(Option<(f64, f64)>);
-impl From<bool> for Dash { fn from(on: bool) -> Self { Self(on.then_some((6.0, 5.0))) } }
-impl From<Option<(f64, f64)>> for Dash { fn from(it: Option<(f64, f64)>) -> Self { Self(it) } }
-
-// From which zoom most of its files are open, and from which one most of the screen is functions.
-// That's very different for each project, and for a small folder that's drawn bigger
-pub(super) fn levels(plan: &Plan, folder: Id) -> (f64, f64) {
-    let (mut files, mut code, mut todo) = (Vec::new(), Vec::new(), vec![folder]);
+// From which zoom most of its files are open. That's very different for each project, and for a small folder that's drawn bigger
+pub(super) fn level(plan: &Plan, folder: Id) -> f64 {
+    let (mut files, mut todo) = (Vec::new(), vec![folder]);
     while let Some(id) = todo.pop() {
         let b = &plan.boxes[id];
-        match b.what { What::File => files.extend(b.opens), What::Tile => code.push(READABLE / (FONT * b.k)), _ => {} }
+        if b.what == What::File { files.extend(b.opens); }
         todo.extend(&b.children);
     }
-    let middle = |mut list: Vec<f64>| { list.retain(|n| n.is_finite()); list.sort_by(f64::total_cmp); list.get(list.len() / 2).copied() };
-    let files = middle(files).unwrap_or(0.0);
-    (files, (files * middle(code).unwrap_or(1.0)).sqrt())
+    files.retain(|n: &f64| n.is_finite());
+    files.sort_by(f64::total_cmp);
+    files.get(files.len() / 2).copied().unwrap_or(0.0)
 }
 
 // how far a point is from the line between two others
@@ -120,6 +114,7 @@ impl View {
                 side.push(Chip { to: Some(owner), text, out, away, kind: (b.what == What::Tile).then(|| self.world.map.tiles[b.tile].kind), at, place: Rect::default(), lines: vec![(near, line)] });
             }
         }
+        let writing = self.carets.as_ref().and_then(|c| plan.tiles[c.tile]).map(|id| self.rect(id));
         for (side, mut list) in sides.into_iter().enumerate() {
             let flat = side >= 2;
             let most = if flat { 5 } else { 8 };
@@ -138,7 +133,8 @@ impl View {
             for (start, chip) in starts.iter_mut().zip(&list).rev() { *start = start.min(to - long(chip)).max(8.0); to = *start; }
             for (mut chip, start) in list.into_iter().zip(starts) {
                 (chip.place.x, chip.place.y) = match side { 0 => (8.0, start), 1 => (w - chip.place.w - 8.0, start), 2 => (start, 8.0), _ => (start, h - chip.place.h - 8.0) };
-                self.chips.push(chip);
+                // not over what you're writing
+                if !writing.is_some_and(|r| { let both = r.both(&chip.place); both.w > 0.0 && both.h > 0.0 }) { self.chips.push(chip); }
             }
         }
         stays
@@ -213,13 +209,14 @@ impl View {
         }
     }
 
-    // How far you are into the folder in the middle of the screen says how its arrows look
+    // How far you are into the folder in the middle of the screen says which arrows you see: those between folders are there while
+    // folders are closed, and those between files until you can see what's in the files
     pub(super) fn fade_links(&mut self, now: f64) -> bool {
         let far = |f: Id| { let b = &self.plan.boxes[f]; (b.x - self.camera.x).max(self.camera.x - b.x - b.w).max(0.0).hypot((b.y - self.camera.y).max(self.camera.y - b.y - b.h).max(0.0)) };
-        let Some((files, deep)) = self.plan.folders.iter().zip(&self.levels).min_by(|a, b| far(*a.0).total_cmp(&far(*b.0))).map(|f| *f.1) else { return false };
-        let (files, deep) = (files.max(self.fit * 2.5), deep.max(self.fit * 5.0));
+        let Some(files) = self.plan.folders.iter().zip(&self.levels).min_by(|a, b| far(*a.0).total_cmp(&far(*b.0))).map(|f| *f.1) else { return false };
+        let files = files.max(self.fit * 2.5);
         let between = |low: f64, high: f64| ((self.camera.zoom / low).ln() / (high / low).ln()).clamp(0.0, 1.0);
-        let goal = (between(files * 0.9, files * 1.4), 1.0 - between(deep, deep * 1.7));
+        let goal = (1.0 - between(self.fit * 1.1, self.fit * 1.5), 1.0 - between(files * 1.3, files * 2.2));
         let step = ((now - self.last) / (FADE * 2.0)).clamp(0.0, 1.0);
         let to = |from: f64, goal: f64| from + (goal - from).clamp(-step, step);
         // the first time it's there at once
@@ -228,22 +225,22 @@ impl View {
         next != goal
     }
 
-    // Which folders use each other. Lines at first, dots once you see what's in the files, and gone when you're reading functions
+    // Which folders use each other. Only while they're closed: inside one, a line to somewhere else is only in the way
     pub(super) fn folder_arrows(&mut self, p: &mut Painter, part: f64) {
         let plan = self.plan.clone();
-        let (dots, alpha) = self.links.unwrap_or((0.0, 1.0));
-        let alpha = alpha * part;
+        let alpha = self.links.map_or(1.0, |l| l.0) * part;
         if alpha <= 0.01 { return }
-        let dash = (dots > 0.0).then_some((10.0 - dots * 7.0, dots * 6.0));
         let folder = |id: Option<Id>| id.filter(|&i| plan.boxes[i].what == What::Folder);
-        let about = if self.quiet { None } else { folder(self.selected).or(folder(self.hover.at).filter(|_| self.hover.arrow.is_none())) };
+        // you picked some by hand: then only the arrows between those matter, see light_picked
+        let about = if self.quiet || !self.picked.is_empty() { None } else { folder(self.selected).or(folder(self.hover.at).filter(|_| self.hover.arrow.is_none())) };
         for Shown { line: Ranked { number, from: a, to: b }, share, mine } in self.shares(&self.ranks, about) {
             let arrow = &plan.arrows[number];
             if self.pairs.as_ref().is_some_and(|pairs| !pairs.contains(&number)) { continue }
             let wrong = self.world.map.broken.iter().any(|r| r.from == arrow.from && r.to == arrow.to);
             let ink = if wrong { GONE } else if !mine { GREY } else if Some(a) == about { OUT } else { IN };
-            let much = if mine || wrong || self.pairs.is_some() { share.max(0.6) } else { share * if about.is_some() { 0.25 } else { 0.62 } };
-            self.arrow(p, (End::Box(a), End::Box(b)), self.rect(a), self.rect(b), ink.part(alpha * much), (0.8 + (arrow.times as f64).log2() * 0.35).min(4.0).max(dots * 1.8), false, dash);
+            let much = if mine || wrong || self.pairs.is_some() { share.max(0.6) } else { share * if about.is_some() { 0.12 } else { 0.5 } };
+            if much < 0.02 { continue }
+            self.arrow(p, (End::Box(a), End::Box(b)), self.rect(a), self.rect(b), ink.part(alpha * much), (0.8 + (arrow.times as f64).log2() * 0.35).min(3.0), false, false);
         }
     }
 
@@ -272,14 +269,16 @@ impl View {
 
     // inside an open folder: which files use each other
     pub(super) fn file_arrows(&mut self, p: &mut Painter, folder: Id, open: f64) {
-        if self.pairs.is_some() || open <= 0.0 { return }
+        let open = open * self.links.map_or(1.0, |l| l.1);
+        if self.pairs.is_some() || open <= 0.01 { return }
         let plan = self.plan.clone();
         let file = |id: Option<Id>| id.map(|i| plan.file_of(i)).filter(|&f| plan.boxes[f].what == What::File);
         let about = self.selected.filter(|&s| plan.boxes[s].what == What::File).or(file(self.hover.at).filter(|_| self.hover.arrow.is_none())).filter(|&f| plan.boxes[f].parent == Some(folder));
         let list = self.inside.get(&folder).map_or(Vec::new(), |lines| self.shares(lines, about));
         for Shown { line: Ranked { number, from, to }, share, mine } in list {
             let ink = if !mine { GREY } else if Some(from) == about { OUT } else { IN };
-            let much = if mine { share.max(0.5) } else { share * if about.is_some() { 0.25 } else { 0.6 } };
+            let much = if mine { share.max(0.5) } else { share * if about.is_some() { 0.12 } else { 0.5 } };
+            if much < 0.02 { continue }
             self.arrow(p, (End::Box(from), End::Box(to)), self.rect(from), self.rect(to), ink.part(open * much), (0.8 + (plan.inside[number].2 as f64).log2() * 0.35).min(3.0), false, false);
         }
     }
@@ -295,7 +294,7 @@ impl View {
 
     // leaves and arrives at the sides that face each other. `level`: only left or right, at half height
     #[allow(clippy::too_many_arguments)]
-    fn arrow(&mut self, p: &mut Painter, it: (End, End), a: Rect, b: Rect, mut ink: Color, mut thick: f64, level: bool, dash: impl Into<Dash>) {
+    fn arrow(&mut self, p: &mut Painter, it: (End, End), a: Rect, b: Rect, mut ink: Color, mut thick: f64, level: bool, dash: bool) {
         let (dx, dy) = (b.x + b.w / 2.0 - a.x - a.w / 2.0, b.y + b.h / 2.0 - a.y - a.h / 2.0);
         let (gap_x, gap_y) = ((b.x - a.right()).max(a.x - b.right()), (b.y - a.bottom()).max(a.y - b.bottom()));
         let slide = |from: f64, size: f64, toward: f64| toward.max(from + size * 0.12).min(from + size * 0.88);
@@ -326,7 +325,7 @@ impl View {
         if all(f64::max, |p| p.0) < -9.0 || all(f64::min, |p| p.0) > self.w + 9.0 || all(f64::max, |p| p.1) < -9.0 || all(f64::min, |p| p.1) > self.h + 9.0 { return }
         let (head, angle) = (5.0 + thick * 1.6, (to.1 - c2.1).atan2(to.0 - c2.0));
         let base = (to.0 - angle.cos() * head, to.1 - angle.sin() * head);
-        p.path(&curve(from, c1, c2, base), thick, ink, dash.into().0);
+        p.path(&curve(from, c1, c2, base), thick, ink, dash.then_some((6.0, 5.0)));
         p.tip(to, angle, head * 1.1, ink);
     }
 
@@ -338,7 +337,7 @@ impl View {
 mod tests {
     #[test]
     fn the_first_lines_are_clear() {
-        assert!((super::share(0.0), super::share(10.0), super::share(500.0)) == (1.0, 1.0, super::LEAST));
+        assert!((super::share(0.0), super::share(super::CLEAR), super::share(500.0)) == (1.0, 1.0, super::LEAST));
         assert!((1..60).all(|n| super::share(f64::from(n)) <= super::share(f64::from(n - 1))));
     }
 }

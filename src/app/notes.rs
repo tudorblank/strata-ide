@@ -12,6 +12,8 @@ impl App {
 
     pub(super) fn new_note(&mut self, (x, y): (f64, f64)) {
         if !self.ready { return }
+        // nothing of the project can be read: then there's nothing it could stick to
+        if self.view.plan.folders.is_empty() { return self.say_short("The map is empty, so there’s nothing to put a note on") }
         self.written();
         self.show_graph();
         self.yours.step(self.tests);

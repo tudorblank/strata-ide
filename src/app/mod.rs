@@ -1,7 +1,9 @@
 mod bars;
 pub mod desk;
+mod in_box;
 mod input;
 mod notes;
+mod typing;
 pub mod window;
 mod windows;
 
@@ -21,12 +23,14 @@ use crate::problems::said::{Checked, Level};
 use crate::reader::News;
 use crate::side::block_view::Blocks;
 use crate::side::doc::{dim, Doc, flow, Item, key_cap, sections, write};
-use crate::side::file_view::Files;
+use crate::opened::Opened;
+use crate::side::file_view::{Files, Pencil};
+use crate::side::find_bar::Finder;
 use crate::side::panel::{Panel, starts_open};
 use crate::side::small::{draw_peek, draw_tour, Found, Peek, Pick, Search};
 use crate::side::strip::Strip;
 use crate::side::tabs;
-use crate::ui::{Act, button, Edge, Leaf, Point, Scroll, Sharing, Zone, Zones};
+use crate::ui::{Act, Answer, button, Edge, Leaf, Point, Scroll, Sharing, Zone, Zones};
 use crate::view::{Camera, Hit, View};
 use crate::view::ask::{Data, Near};
 use crate::view::layout::{Id, Plan, What};
@@ -52,11 +56,12 @@ pub enum Wish {
     Explain(String), // the compiler's page about an error
     Again, // read the project once more
     Paste,
+    Format { path: String, text: String }, // with rustfmt
     Whole, // the whole screen, or a window again
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Press { Char(char), Escape, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, F5, F8, F11 }
+pub enum Press { Char(char), Escape, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, F3, F5, F8, F11, F12 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Button { Left, Middle, Right }
 #[derive(Clone, Copy, Default, Debug)]
@@ -65,12 +70,12 @@ pub struct Held { pub ctrl: bool, pub shift: bool, pub alt: bool }
 pub enum Cursor { Arrow, Hand, Grab, Grabbing, Text, Size(Edge) }
 
 #[derive(Clone)]
-struct Here { camera: Camera, key: Option<String>, mode: Option<Mode>, graph: bool, file: Option<(String, usize)> } // did you see the graph, and which file were you in
+struct Here { camera: Camera, key: Option<String>, picked: Vec<String>, mode: Option<Mode>, graph: bool, file: Option<(String, usize)> } // did you see the graph, and which file were you in
 
 struct Walk { name: String, at: usize, was: Here }
 
 // a button that's down
-enum Down { Tab { pane: Pane, x: f64, y: f64, moved: bool }, Edge { split: u64, number: usize }, Map { x: f64, y: f64, moved: bool, camera: Camera, left: bool }, Zone(Zone), Bar(Scroll, f64), Box { id: Id, x: f64, y: f64, grab: (f64, f64), moved: bool }, Note { note: usize, x: f64, y: f64, grab: (f64, f64), moved: bool }, Size { note: usize, edge: Edge, from: [f64; 4], high: f64, off: (f64, f64), x: f64, y: f64, moved: bool } }
+enum Down { Text { id: u64, by: typing::By, from: std::ops::Range<usize>, start: (usize, usize), x: f64, y: f64, moved: bool }, Tab { pane: Pane, x: f64, y: f64, moved: bool }, Edge { split: u64, number: usize }, Map { x: f64, y: f64, moved: bool, camera: Camera, left: bool }, Zone(Zone), Bar(Scroll, f64), Box { id: Id, x: f64, y: f64, grab: (f64, f64), moved: bool }, Note { note: usize, x: f64, y: f64, grab: (f64, f64), moved: bool }, Size { note: usize, edge: Edge, from: [f64; 4], high: f64, off: (f64, f64), x: f64, y: f64, moved: bool } }
 
 const SLOW: f64 = 500.0; // catching up takes longer than this: then it says so
 const BIGGEST: f64 = 1.25; // a note, however close you are
@@ -88,6 +93,17 @@ pub struct App {
     dock: Dock,
     blocks: Blocks,
     files: Files,
+    in_text: bool, // the keys are for the file you're in, and not for the map
+    boxed: Option<u64>, // you write in a box on the map, and this is its text
+    jump: Option<(f64, (usize, usize, Option<usize>))>, // you clicked on a name. When, and to where
+    sketched: u64, // the map shows what's in the files since this turn
+    wrote: bool, // you changed something in it, since you came here
+    finder: Finder,
+    tapped_text: Option<(f64, usize, usize)>, // when, where, and how many times in a row
+    touched: f64, // you typed something, or moved the cursor. It blinks from then on
+    half: String, // a letter that isn't finished yet
+    copied: Option<String>, // whole lines. Paste them, and they go above the one you're in
+    asks: Option<Pane>, // it isn't saved, and you want to close it
     hint: Option<Rect>, // where the tab you drag would go
     stepped: f64, // when everything there moved the last time
     tapped: Option<(f64, Id)>, // the last box you clicked, and when
@@ -140,12 +156,18 @@ impl App {
         view.read = yours.read().iter().copied().collect();
         let (dock, files) = windows::from_last_time(&yours);
         Self {
-            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
+            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, in_text: false, boxed: None, jump: None, sketched: 0, wrote: false, finder: Finder::default(), tapped_text: None, touched: 0.0, half: String::new(), copied: None, asks: None, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
             history: Vec::new(), ahead: Vec::new(), tests: false, yours, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
             mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
             leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None, noted: false,
         }
     }
+
+    // your code is in here. `locked`: nothing may be written there. `drafts`: where it keeps what you didn't save yet
+    pub fn write_in(&mut self, root: PathBuf, locked: bool, drafts: Option<PathBuf>) { self.files.opened = Opened::new(root, locked, drafts); }
+    // is there anything you'd lose
+    pub fn unsaved(&self) -> bool { self.yours.pending() || self.files.opened.dirty() }
+    pub fn unsaved_files(&self) -> Vec<String> { self.files.opened.unsaved() }
 
     pub fn since(&self) -> Since { self.yours.since() }
     pub fn say(&mut self, words: String, bad: bool) { (self.state, self.until) = ((words, bad), None); }
@@ -163,6 +185,7 @@ impl App {
             News::Checked(found) => self.checked(*found),
             News::Explained(code, text) => { self.explained.insert(code, Some(crate::map::intro::read(&text))); if self.ready { self.light(); } }
             News::Changed(yes) => self.changed = yes,
+            News::Formatted { path, was, now } => self.formatted(&path, &was, now),
             News::Notes => { self.noted = true; self.catch_up(); }
             // same code, compared with something else. You asked for that
             News::Compared(world) => { if !self.reading { self.say(String::new(), false); } self.waiting = Some(world); self.catch_up(); }
@@ -214,11 +237,18 @@ impl App {
     // The newest map, but not while you drag something or fly somewhere. It can wait for that
     fn catch_up(&mut self) {
         if self.ready && (self.busy() || self.view.flies()) { return }
-        if let Some(world) = self.waiting.take() { self.arrange(Some(*world)); }
+        if let Some(world) = self.waiting.take() {
+            let before = self.ready.then(|| self.view.seen_now());
+            let place = self.box_place();
+            self.arrange(Some(*world));
+            if let Some(before) = before { self.view.come_from(&before, None, self.now); }
+            if let Some(place) = place { self.stay_with(place); }
+            if let Some(path) = self.box_here().map(|id| self.files.path(id).to_string()) { self.show_clash(&path); }
+        }
         if self.ready && self.writing.is_none() && std::mem::take(&mut self.noted) { self.look_in(); }
     }
 
-    pub fn title(&self) -> String { if self.ready { format!("{}{} – Strata IDE", if self.yours.pending() { "● " } else { "" }, self.view.world.map.name) } else { "Strata IDE".into() } }
+    pub fn title(&self) -> String { if self.ready { format!("{}{} – Strata IDE", if self.unsaved() { "● " } else { "" }, self.view.world.map.name) } else { "Strata IDE".into() } }
 
     // --- where everything goes
 
@@ -247,12 +277,34 @@ impl App {
 
     pub fn select(&mut self, id: Option<Id>, line: Option<usize>) { self.select_on(Leaf::Here, id, line); }
     fn select_on(&mut self, leaf: Leaf, id: Option<Id>, line: Option<usize>) {
+        self.leave_box();
         (self.view.selected, self.view.target, self.mode, self.page, self.leaf) = (id, line, None, None, leaf);
-        if let Some(id) = id.filter(|&id| self.view.what(id).is_some()) {
-            let key = self.view.plan.key(id).to_string();
-            self.yours.been(key, line);
+        self.view.picked.clear();
+        if let Some(id) = id { self.came_to(id, line); }
+        self.light();
+    }
+    // you looked at this one: it's in your last places, and its file goes there if it's open
+    fn came_to(&mut self, id: Id, line: Option<usize>) {
+        let Some((tile, member)) = self.view.what(id) else { return };
+        self.yours.been(self.view.plan.key(id).to_string(), line);
+        self.files.follow(&self.view, tile, line.or(member.map(|m| self.view.world.map.tiles[tile].members[m].from.0)).unwrap_or(0));
+    }
+
+    // Ctrl and a click: this one too, or not anymore. What you had selected is the first one
+    pub fn pick(&mut self, id: Id) {
+        self.leave_box();
+        let id = self.view.whole(id);
+        let mut picked = std::mem::take(&mut self.view.picked);
+        if picked.is_empty() { picked.extend(self.view.selected.map(|id| self.view.whole(id))); }
+        let had = picked.iter().position(|&p| p == id);
+        if let Some(at) = had { picked.remove(at); } else {
+            // something in a box you picked: then you don't mean all of that box anymore, or nothing in it would step back
+            picked.retain(|&p| !self.view.plan.up(id).any(|up| up == p));
+            picked.push(id);
         }
-        if let Some((tile, member)) = id.and_then(|id| self.view.what(id)) { self.files.follow(&self.view, tile, line.or(member.map(|m| self.view.world.map.tiles[tile].members[m].from.0)).unwrap_or(0)); }
+        (self.view.selected, self.view.target, self.mode, self.page, self.leaf) = (picked.last().copied(), None, None, None, Leaf::Here);
+        self.view.picked = picked;
+        if had.is_none() { self.came_to(id, None); }
         self.light();
     }
 
@@ -264,8 +316,11 @@ impl App {
         view.lit.clear(); view.lines.clear(); view.found.clear(); view.trail.clear(); view.spread.clear();
         (view.chosen_arrow, view.pairs, view.quiet) = (None, None, self.mode.is_some());
         let mut near = None;
-        if self.mode.as_ref().is_none_or(|m| m.ask == Ask::Arrow) && let Some((tile, member)) = view.selected.and_then(|id| view.what(id)) {
-            if member.is_some() { if let Some(id) = view.selected { view.light_member(id); } } else { let n = Near::of(view, tile); view.light_tile(tile, &n); near = Some(n); }
+        let plain = self.mode.as_ref().is_none_or(|m| m.ask == Ask::Arrow);
+        if plain { view.light_picked(); }
+        if plain && let Some((tile, member)) = view.selected.and_then(|id| view.what(id)) {
+            if !view.picked.is_empty() { if view.picked.len() == 1 { near = Some(Near::of(view, tile)); } }
+            else if member.is_some() { if let Some(id) = view.selected { view.light_member(id); } } else { let n = Near::of(view, tile); view.light_tile(tile, &n); near = Some(n); }
         }
         let mut data = Data::None;
         if let Some(mode) = &self.mode {
@@ -305,7 +360,7 @@ impl App {
             self.explained.insert(code.clone(), None);
             self.wishes.push(Wish::Explain(code));
         }
-        if self.mode.is_some() || self.leaf() != Leaf::Here { return }
+        if self.mode.is_some() || self.leaf() != Leaf::Here || self.view.picked.len() > 1 { return }
         let view = &self.view;
         let Some(id) = view.selected else { return };
         let tile = match view.plan.boxes[id].what {
@@ -337,7 +392,7 @@ impl App {
 
     // --- going places
 
-    fn here(&self) -> Here { Here { camera: self.view.camera, key: self.view.selected.map(|id| self.view.plan.key(id).to_string()), mode: self.mode.clone(), graph: self.sees_graph(), file: self.reading_at() } }
+    fn here(&self) -> Here { Here { camera: self.view.camera, key: self.view.selected.map(|id| self.view.plan.key(id).to_string()), picked: self.view.picked.iter().map(|&id| self.view.plan.key(id).to_string()).collect(), mode: self.mode.clone(), graph: self.sees_graph(), file: self.reading_at() } }
     fn remember(&mut self) {
         self.history.push(self.here());
         if self.history.len() > 200 { self.history.remove(0); }
@@ -436,7 +491,9 @@ impl App {
         if was.graph { self.show_graph(); }
         self.select(was.key.and_then(|k| self.view.plan.find(&k)), None);
         if let Some((path, line)) = was.file { self.open_file(&path, Some(line), false); } // after that: choosing something scrolls to it
-        if was.mode.is_some() { self.mode = was.mode; self.light(); }
+        self.view.picked = was.picked.iter().filter_map(|k| self.view.plan.find(k)).collect();
+        if !self.view.picked.is_empty() { self.view.selected = self.view.picked.last().copied(); }
+        if was.mode.is_some() || !self.view.picked.is_empty() { self.mode = was.mode; self.light(); }
         self.fly(was.camera);
     }
 
@@ -492,7 +549,11 @@ impl App {
             Act::WayFrom(id) => self.ask_way(id, true),
             Act::Pin(tile) => self.pin(tile),
             Act::Text(id) => self.open_text(id, true),
-            Act::Line(id, line) => self.click_line(id, line),
+            Act::Write(_) => {}
+            Act::Seek(seek) => self.seek(seek),
+            Act::Stop => self.stop_writing(),
+            Act::Widen => self.widen(),
+            Act::Stays(id, mine) => self.stays(id, mine),
             Act::Show(pane) => self.show_tab(pane),
             Act::Off(pane) => self.close(pane),
             Act::Grow(place) => self.grow(place),
@@ -579,8 +640,10 @@ impl App {
 
     // --- what you make yourself: notes, and boxes where you want them. See yours/
 
-    // Saves your project. false: it couldn't, and then it still waits
+    // Saves everything: your code, and your project. false: it couldn't, and then it still waits
     pub fn commit(&mut self) -> bool {
+        if !self.save_files() { return false }
+        if !self.yours.pending() { return true } // only code, so nothing of Strata's own goes in the project
         let done = self.same_note(|app| app.yours.commit());
         let words = match &done { Ok(true) => "Saved. Your notes are in the project now, in .strata", _ => "Saved" };
         self.told_or(done.map(|_| ()), words)
@@ -633,15 +696,20 @@ impl App {
         self.told_or(done, if what == Sharing::Share { "Shared. It’s in the project now, in .strata" } else { "Not shared anymore. Nothing moves" });
     }
     // back to how you saved it. Only when it closes
-    pub fn forget(&mut self) { self.writing = None; self.yours.forget(); }
+    pub fn forget(&mut self) { self.writing = None; self.yours.forget(); self.files.opened.forget_all(); }
 
     fn undo(&mut self, back: bool) {
         if !self.ready { return }
         self.written();
+        if self.undo_in_files(back) { return }
         let Some(shown) = self.yours.next_undo(back) else { return };
         self.show_graph(); // it's about boxes and notes, so you want to see that
+        let notes = self.yours.notes().to_vec();
         if shown != self.tests { self.switch_tests(); }
-        if !self.yours.undo(back) { return self.light() }
+        let moved = self.yours.undo(back);
+        let now = self.yours.notes().len();
+        self.say_undone(back, if moved { "where a box is" } else if (now > notes.len()) == back && now != notes.len() { "a note you took away" } else if now != notes.len() { "a new note" } else { "something in a note" });
+        if !moved { return self.light() }
         let (old, before) = (self.view.plan.clone(), self.view.camera);
         self.arrange(None);
         self.glide(&old, before);
@@ -666,19 +734,22 @@ impl App {
         let (old, before) = (self.view.plan.clone(), self.view.camera);
         self.yours.move_boxes(self.tests, |memory| old.put(id, (x, y), memory));
         self.arrange(None);
-        // it's exactly where you let go of it
         let Some(new) = self.view.plan.find(old.key(id)) else { return };
-        let (b, was) = (&self.view.plan.boxes[new], &old.boxes[id]);
-        self.view.camera = Camera { x: before.x + b.x - x, y: before.y + b.y - y, zoom: before.zoom };
-        let by = (b.x - x, b.y - y);
+        let (plan, was) = (&self.view.plan, &old.boxes[id]);
+        // It slides into its place, and what it's in stays where it was: its file, or the folder of a file. A folder is exactly where you let go of it
+        let around = |plan: &Plan, id: Id| if plan.boxes[id].what == What::File { plan.boxes[id].parent.unwrap_or(id) } else { plan.file_of(id) };
+        let by = if was.parent.is_some() { let (a, b) = (&old.boxes[around(&old, id)], &plan.boxes[around(plan, new)]); (b.x - a.x, b.y - a.y) } else { (plan.boxes[new].x - x, plan.boxes[new].y - y) };
+        self.view.camera = Camera { x: before.x + by.0, y: before.y + by.1, zoom: before.zoom };
         self.view.keep(false);
         self.view.glide(&old, by, Some((id, x - was.x, y - was.y)), self.now);
     }
 
     #[cfg(feature = "check")]
+    pub fn places_from(&mut self, file: PathBuf) { self.yours = Yours::open(Some(file), None); self.arrange(None); self.view.camera = self.view.aim(None); }
+    #[cfg(feature = "check")]
     pub fn put_by(&mut self, id: Id, x: f64, y: f64) { let b = &self.view.plan.boxes[id]; let to = (b.x + x, b.y + y); self.put(id, to.0, to.1); }
 
-    pub fn typing(&self) -> bool { self.search.open || self.writing.is_some() }
+    pub fn typing(&self) -> bool { self.search.open || self.writing.is_some() || self.finds() || self.pen().is_some() }
 
     fn compare(&mut self, since: Since) {
         self.yours.compare_with(since.clone());
@@ -732,6 +803,8 @@ impl App {
     pub fn typed(&mut self, words: &str) {
         if self.search.open { self.search.line.write(words, false); self.look(); }
         else if let Some(w) = &mut self.writing { w.line.write(words, true); self.wrote(); }
+        else if self.finds() { self.typed_in_find(words); }
+        else if let Some(id) = self.pen() { self.edit(id, |p| p.typed(words)); }
     }
     fn choose(&mut self, at: usize) {
         let Some(found) = self.search.found(at).filter(|f| *f != Found::Nothing) else { return };
@@ -752,21 +825,29 @@ impl App {
 
     // --- the map itself. Lays everything out again, and stays where you were looking. `fresh`: a newer one
 
-    pub fn arrange(&mut self, fresh: Option<World>) {
+    pub fn arrange(&mut self, fresh: Option<World>) { self.lay_again(fresh, self.boxed.is_some()); }
+    // `steady`: you're writing, so nothing goes to another column
+    fn lay_again(&mut self, fresh: Option<World>, steady: bool) {
         let first = !self.ready;
         // What you look at stays where it is: what you chose, if you can see it. Or else what's in the middle, and what that's in
         let whole = !first && self.sees_all();
         let chosen = self.view.selected.filter(|&id| { let r = self.view.rect(id); r.right() > 0.0 && r.x < self.view.w && r.bottom() > 0.0 && r.y < self.view.h });
         let old = if first { None } else { chosen.or_else(|| self.view.hit(self.view.w / 2.0, self.view.h / 2.0).at) };
+        let wrote = self.boxed.and_then(|id| self.files.tile(id)).and_then(|t| self.view.plan.tiles[t]);
         let was: Vec<(String, f64, f64, f64)> = old.into_iter().flat_map(|id| self.view.plan.up(id)).map(|id| { let b = &self.view.plan.boxes[id]; (self.view.plan.key(id).to_string(), b.x, b.y, b.k) }).collect();
         let selected = self.view.selected.map(|id| self.view.plan.key(id).to_string());
+        let picked: Vec<String> = self.view.picked.iter().map(|&id| self.view.plan.key(id).to_string()).collect();
         let picking = self.search.pick.and_then(|p| match p { Pick::To(id) | Pick::From(id) => Some((p, self.view.plan.key(id).to_string())), Pick::Past => None });
         let newer = fresh.is_some();
         let world = fresh.map_or_else(|| self.view.world.clone(), Rc::new);
-        if newer { self.stories.clear(); }
+        if newer { self.stories.clear(); self.files.renew(&world, self.now); }
+        let (drafts, fits) = Self::fits(&world, &self.files);
+        self.sketched = self.files.opened.turns;
         // with tests it's another map, so it has its own memory
         let (wide, tests) = (self.view.char_width, self.tests);
-        let plan = self.yours.lay_out(tests, |memory| Plan::new(&world.map, wide, tests, memory));
+        let plan = self.yours.lay_out(tests, |memory| { memory.steady = steady; let plan = Plan::new(&world.map, wide, tests, memory, fits); memory.steady = false; plan });
+        // you write in it: it can have another name now, but it's still that one
+        let pen = self.boxed.and_then(|id| self.files.tile(id)).and_then(|t| plan.tiles[t]);
         // an introduction you have open: its number can be another one now
         if newer && let Some((number, part)) = self.page {
             let same = |a: &crate::map::data::Page, b: &crate::map::data::Page| a.path == b.path && a.folder == b.folder;
@@ -775,10 +856,17 @@ impl App {
         }
         self.view.stop();
         self.view.show(world, Rc::new(plan));
+        self.view.drafts = drafts;
         self.view.set_problems(&self.checked);
-        if newer || first { self.files.renew(&self.view); }
+        if newer { self.say_opened(); }
         self.ready = true;
-        if first { self.lay(); self.dock.jump(); }
+        if first {
+            self.lay();
+            self.dock.jump();
+            // you didn't save these the last time
+            for path in self.files.opened.unsaved_paths() { if self.files.find(&path, &self.dock).is_none() { self.open_file(&path, None, false); } }
+            self.in_text = false;
+        }
         self.last = None;
         // whatever the mouse was on had numbers from the old map
         self.zones.clear();
@@ -788,13 +876,14 @@ impl App {
         if first || (whole && chosen.is_none()) { self.view.camera = self.view.aim(None); }
         else {
             // the smallest one that's still there. It can have another scale now, and then you'd see it bigger or smaller
-            if let Some((now, x, y, k)) = was.into_iter().find_map(|(key, x, y, k)| Some((self.view.plan.find(&key)?, x, y, k))) {
+            if let Some((now, x, y, k)) = was.into_iter().enumerate().find_map(|(n, (key, x, y, k))| Some((pen.filter(|_| n == 0 && old == wrote).or_else(|| self.view.plan.find(&key))?, x, y, k))) {
                 let b = &self.view.plan.boxes[now];
                 let (c, by) = (&mut self.view.camera, b.k / k);
                 (c.x, c.y, c.zoom) = (b.x + (c.x - x) * by, b.y + (c.y - y) * by, c.zoom / by);
             }
             self.view.keep(false);
-            self.view.selected = selected.and_then(|k| self.view.plan.find(&k));
+            self.view.picked = picked.iter().filter_map(|k| self.view.plan.find(k)).collect();
+            self.view.selected = pen.or(self.view.picked.last().copied()).or_else(|| selected.and_then(|k| self.view.plan.find(&k)));
         }
         let top = self.doc.slide.at;
         self.light();
@@ -869,13 +958,14 @@ impl App {
         self.catch_up();
         if self.until.is_some_and(|t| now >= t) { (self.until, self.state) = (None, Default::default()); }
         if self.yours.due().is_some_and(|t| now > t) { self.save(); }
+        if self.files.opened.due().is_some_and(|t| now > t) && let Err(why) = self.files.opened.write_drafts(now) { self.say(why, true); }
     }
 
     // when something has to happen, even if nobody touches anything
-    pub fn next(&self) -> Option<f64> { [self.due.as_ref().map(|d| d.0), self.yours.due().map(|t| t + 50.0), self.until, self.updating.map(|t| t + SLOW + 1.0).filter(|&t| t > self.now)].into_iter().flatten().reduce(f64::min) }
+    pub fn next(&self) -> Option<f64> { [self.due.as_ref().map(|d| d.0), self.yours.due().map(|t| t + 50.0), self.files.opened.due().map(|t| t + 20.0), self.next_blink(), self.jump.as_ref().map(|j| j.0), self.until, self.updating.map(|t| t + SLOW + 1.0).filter(|&t| t > self.now)].into_iter().flatten().reduce(f64::min) }
 
     // false: it couldn't, and it tries again in a moment
-    pub fn save(&mut self) -> bool { self.keep_windows(); match self.yours.write() { Ok(()) => true, Err(why) => { self.say(why, true); false } } }
+    pub fn save(&mut self) -> bool { self.keep_windows(); let _ = self.files.opened.write_drafts(self.now); match self.yours.write() { Ok(()) => true, Err(why) => { self.say(why, true); false } } }
 }
 
 #[cfg(test)]
@@ -1011,7 +1101,321 @@ mod tests {
         for _ in 0..4 { if let Some(pane) = app.dock.places().iter().flat_map(|p| &p.panes).copied().find(|p| *p != Pane::Graph) { app.act(Act::Off(pane)); settle(&mut app); } }
         assert!(app.map_frame() == all && !app.close_tab());
         app.act(Act::Off(Pane::File(77)));
-        app.act(Act::Line(3, 9999));
+        app.press_text(77, 10.0, 10.0);
+        app.act(Act::Stays(77, true));
         app.act(Act::Split(5));
+    }
+
+    #[test]
+    fn what_you_didnt_save_is_there_the_next_time() {
+        let root = std::env::temp_dir().join(format!("strata-drafts-{}", std::process::id()));
+        let world = || shop(&[5, 5]);
+        let path = world().map.files[0].path.clone();
+        std::fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(&path), "fn a() {}\n").unwrap();
+        let start = || {
+            let mut app = App::new(8.0, None, None);
+            app.write_in(root.clone(), false, Some(root.join("typed.json")));
+            app.resize(1600.0, 900.0);
+            app.news(News::Ready(world()));
+            settle(&mut app);
+            app
+        };
+        let mut app = start();
+        assert!(!app.unsaved());
+        app.open_file(&path, None, false);
+        settle(&mut app);
+        app.typed("// new\n");
+        app.tend(app.now + 60_000.0);
+        drop(app); // no goodbye: like when the power goes out
+        assert_eq!(std::fs::read_to_string(root.join(&path)).unwrap(), "fn a() {}\n");
+        let mut app = start();
+        assert!(root.join("typed.json").exists(), "nothing was kept");
+        assert!(app.unsaved(), "{:?}", app.state.0);
+        assert!(app.files.find(&path, &app.dock).is_some(), "no tab");
+        assert!(app.pen().is_none(), "typing");
+        assert!(app.commit());
+        assert_eq!(std::fs::read_to_string(root.join(&path)).unwrap(), "// new\nfn a() {}\n");
+        app.tend(app.now + 60_000.0);
+        assert!(!start().unsaved());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn you_can_write_in_a_file() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        let mut world = shop(&[5, 5]);
+        world.texts = std::sync::Arc::new(world.map.files.iter().zip(&world.map.tiles).map(|(f, t)| (f.path.clone(), t.code.join("\n"))).collect());
+        app.news(News::Ready(world));
+        let id = app.view.plan.tiles[0].unwrap();
+        let text = |app: &App| app.files.cursors(app.pen().unwrap()).unwrap().0.all().to_string();
+        let key = |app: &mut App, c: char, shift: bool| app.key(Press::Char(c), Held { ctrl: true, shift, alt: false });
+        // on the map a letter is a shortcut, and in a file it's a letter
+        app.typed("x");
+        app.act(Act::Text(id));
+        settle(&mut app);
+        let was = text(&app);
+        app.key(Press::Char('m'), Held::default());
+        app.typed("m");
+        assert!(text(&app) == format!("m{was}") && app.unsaved() && !app.moving);
+        // the last tab of it asks first
+        let pane = app.dock.focused().front();
+        app.close(pane);
+        assert!(app.asks().is_some() && app.dock.home(pane).is_some());
+        app.answered(Answer::Stay);
+        // twice the same file: it's one text
+        let Pane::File(number) = pane else { panic!() };
+        app.split(number);
+        let Pane::File(other) = app.dock.focused().front() else { panic!() };
+        app.show(Pane::File(other));
+        app.key(Press::Enter, Held::default());
+        assert_eq!(app.files.cursors(number).unwrap().0.all(), app.files.cursors(other).unwrap().0.all());
+        // it says what it undid
+        key(&mut app, 'z', false);
+        key(&mut app, 'z', false);
+        assert!(text(&app) == was && app.state.0.contains("typed “m”, in a.rs") || app.state.0.contains("typed “m”"), "{:?}", app.state.0);
+        assert!(!app.unsaved());
+        key(&mut app, 'z', true);
+        assert!(app.unsaved());
+        // from the map, Ctrl Z is about the last thing you did anywhere
+        app.show_graph();
+        app.in_text = false;
+        app.tick(app.now + 100.0);
+        app.new_note((100.0, 100.0));
+        app.typed("why");
+        app.written();
+        key(&mut app, 'z', false);
+        assert!(app.yours.notes().is_empty() && app.unsaved());
+        key(&mut app, 'z', false);
+        assert!(!app.unsaved() && app.pen().is_some());
+        // find, and change all of them
+        key(&mut app, 'f', false);
+        app.typed("cart");
+        assert_eq!((app.finder.found.len(), app.files.cursors(app.file_here().unwrap()).unwrap().1.main().range().len()), (5, 4));
+        app.key(Press::Char('h'), Held { ctrl: true, ..Held::default() });
+        app.typed("shop");
+        app.seek(crate::ui::Seek::All);
+        app.key(Press::Escape, Held::default());
+        assert_eq!(text(&app), was.replace("cart", "shop"));
+    }
+
+    #[test]
+    fn no_note_on_an_empty_map() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        app.news(News::Ready(shop(&[])));
+        app.act(Act::NewNote);
+        assert!(app.yours.notes().is_empty() && app.writing.is_none() && !app.state.0.is_empty());
+        app.news(News::Ready(shop(&[5])));
+        app.act(Act::NewNote);
+        assert!(app.yours.notes().len() == 1 && !app.yours.notes()[0].on.is_empty());
+    }
+
+    #[test]
+    fn ctrl_and_a_click_picks_more_than_one() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        let mut world = shop(&[4, 4, 4, 4]);
+        // the first one uses the second one and the fourth one
+        for to in [1, 3] { let link = crate::map::data::Link { line: 1, start: 4, end: 8, to, target: 0, member: None, how: None, call: true, by: crate::map::data::By::Call, when: None, later: None, waits: false, fails: false, done: (1, 8) }; world.map.tiles[0].links.push(link); }
+        let map = std::mem::take(&mut world.map);
+        app.news(News::Ready(Box::new(World::new(map.checked(), Default::default()))));
+        settle(&mut app);
+        // so close that you see the code of all four
+        let ids: Vec<Id> = (0..4).map(|n| app.view.plan.tiles[n].unwrap()).collect();
+        let click = |app: &mut App, id: Id, ctrl: bool| {
+            let (map, r) = (app.map_frame(), app.view.rect(id));
+            let (x, y) = (map.x + r.x + r.w / 2.0, map.y + r.y + r.h / 2.0);
+            app.held = Held { ctrl, ..Held::default() };
+            app.now += 1000.0;
+            app.pressed(x, y, Button::Left);
+            app.released(x, y);
+            app.held = Held::default();
+            app.now += 1000.0;
+        };
+        // the mouse stays on what you clicked, and still only what you picked is clear
+        let clear = |app: &mut App| {
+            let (mut p, mut now) = (Painter::new(crate::draw::fonts::Fonts::new().unwrap()), app.now);
+            for _ in 0..40 { now += 16.0; app.view.paint(&mut p, now); }
+            app.now = now;
+            let seen: Vec<usize> = (0..4).filter(|&n| { let id = app.view.visible_box(app.view.plan.tiles[n].unwrap()); app.view.part(id) == 1.0 }).collect();
+            seen
+        };
+        assert_eq!(clear(&mut app), [0, 1, 2, 3]);
+        click(&mut app, ids[0], false);
+        let first = app.view.selected.unwrap();
+        assert!(app.view.picked.is_empty() && app.view.whole(first) == first);
+        let boxes: Vec<Id> = ids.iter().map(|&id| app.view.visible_box(id)).collect();
+        click(&mut app, ids[1], true);
+        click(&mut app, ids[2], true);
+        assert_eq!(app.view.picked, boxes[..3]);
+        assert_eq!(app.view.selected, Some(boxes[2]));
+        assert_eq!(clear(&mut app), [0, 1, 2]);
+        // only the arrow between two of them, not the one to the fourth
+        assert_eq!(app.view.lines.len(), 1);
+        // not this one after all: it steps back at once, and what's left stays
+        click(&mut app, ids[1], true);
+        assert_eq!(app.view.picked, [boxes[0], boxes[2]]);
+        assert_eq!(clear(&mut app), [0, 2]);
+        assert!(app.view.lines.is_empty());
+        // all of a folder, and then something in it: the folder gives way
+        let folder = app.view.plan.up(ids[3]).last().unwrap();
+        app.pick(folder);
+        app.pick(ids[3]);
+        assert_eq!(app.view.picked, [boxes[0], boxes[2], ids[3]]);
+        app.pick(ids[3]);
+        // next to everything: nothing happens
+        let map = app.map_frame();
+        app.held.ctrl = true;
+        app.pressed(map.x + 3.0, map.bottom() - 3.0, Button::Left);
+        app.released(map.x + 3.0, map.bottom() - 3.0);
+        app.held.ctrl = false;
+        assert_eq!(app.view.picked.len(), 2);
+        // you go somewhere else, and back
+        app.go(3, None, None);
+        assert!(app.view.picked.is_empty());
+        app.key(Press::Backspace, Held::default());
+        app.view.land();
+        settle(&mut app);
+        assert_eq!(app.view.picked, [boxes[0], boxes[2]]);
+        // a newer map still has them
+        app.arrange(None);
+        assert_eq!(app.view.picked.len(), 2);
+        assert_eq!(app.view.selected, app.view.picked.last().copied());
+        // a plain click is only that one, and doesn't go there
+        let was = app.view.camera;
+        click(&mut app, ids[2], false);
+        assert!(app.view.picked.is_empty() && app.view.selected == Some(boxes[2]) && !app.view.flies() && app.view.camera.zoom == was.zoom);
+        // the only one, once more: nothing is selected, so nothing is dimmed
+        click(&mut app, ids[2], true);
+        assert!(app.view.picked.is_empty() && app.view.selected.is_none());
+        assert_eq!(clear(&mut app), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_while_you_write() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        let mut world = shop(&[90, 90, 90]);
+        world.texts = std::sync::Arc::new(world.map.files.iter().zip(&world.map.tiles).map(|(f, t)| (f.path.clone(), t.code.join("\n"))).collect());
+        app.news(News::Ready(world));
+        settle(&mut app);
+        let still = |app: &mut App| { settle(app); app.view.land(); settle(app); };
+        let (ctrl, shift) = (Held { ctrl: true, ..Held::default() }, Held { shift: true, ..Held::default() });
+        let same = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let id = app.view.plan.tiles[1].unwrap();
+        app.view.camera = app.view.aim(Some(id));
+        app.write_here(id, Some((3.0, 4.0)));
+        still(&mut app);
+        // as far as in a file, and just as big
+        let was = app.view.camera;
+        app.wheel(600.0, 500.0, 0.0, 240.0, Held::default());
+        still(&mut app);
+        let now = app.view.camera;
+        assert!(now.zoom == was.zoom && same(now.x, was.x) && same((now.y - was.y) * was.zoom, 240.0), "{was:?} {now:?}");
+        // to the side
+        app.wheel(600.0, 500.0, 0.0, 60.0, shift);
+        assert!(app.view.camera.zoom == was.zoom && same((app.view.camera.x - now.x) * was.zoom, 60.0) && app.view.camera.y == now.y);
+        // it stays there, until you type: then you see your cursor again
+        for _ in 0..5 { app.wheel(600.0, 500.0, 0.0, 240.0, Held::default()); }
+        still(&mut app);
+        let seen = |app: &App| { let r = app.files.caret_in_box(&app.view, app.pen().unwrap()).unwrap(); r.y > 0.0 && r.bottom() < app.view.h };
+        assert!(!seen(&app));
+        app.typed("x");
+        still(&mut app);
+        assert!(seen(&app) && app.view.camera.zoom == was.zoom);
+        // with Ctrl it zooms, and you're still writing
+        app.wheel(600.0, 500.0, 0.0, -120.0, ctrl);
+        assert!(app.view.camera.zoom > was.zoom && app.pen().is_some());
+        // so far away that it's only bars: typing brings you back to where you can read it
+        for _ in 0..12 { app.wheel(600.0, 500.0, 0.0, 240.0, ctrl); }
+        still(&mut app);
+        assert!(app.view.openness(app.view.plan.tiles[1].unwrap()) < 0.5 && app.pen().is_some());
+        app.typed("y");
+        still(&mut app);
+        assert!(seen(&app) && app.view.openness(app.view.plan.tiles[1].unwrap()) > 0.9);
+        // you're done, so it zooms like before
+        app.key(Press::Escape, Held::default());
+        still(&mut app);
+        let was = app.view.camera.zoom;
+        app.wheel(600.0, 500.0, 0.0, 120.0, Held::default());
+        assert!(app.pen().is_none() && app.view.camera.zoom < was);
+    }
+
+    #[test]
+    fn you_can_write_in_a_box_on_the_map() {
+        let mut app = App::new(8.0, None, None);
+        app.resize(1600.0, 900.0);
+        let mut world = shop(&[5, 5, 90, 90, 90, 90, 90, 90]); // big enough to see the whole map from further away
+        world.texts = std::sync::Arc::new(world.map.files.iter().zip(&world.map.tiles).map(|(f, t)| (f.path.clone(), t.code.join("\n"))).collect());
+        app.news(News::Ready(world));
+        settle(&mut app);
+        let at = |app: &App, row: f64| { let (id, map) = (app.view.plan.tiles[0].unwrap(), app.map_frame()); let r = app.view.spot(id, (0, 6)); (r.x + map.x, r.y + map.y + r.h * (row + 0.5)) };
+        let high = |app: &App| app.view.plan.boxes[app.view.plan.tiles[0].unwrap()].h;
+        let click = |app: &mut App, (x, y): (f64, f64)| { app.pressed(x, y, Button::Left); app.released(x, y); app.tick(app.now + 90.0); };
+        let still = |app: &mut App| { settle(app); app.view.land(); settle(app); };
+        // close enough to read it
+        let id = app.view.plan.tiles[0].unwrap();
+        app.view.camera = app.view.aim(Some(id));
+        // one click selects, and a second one right after it: you write there
+        let place = at(&app, 2.0);
+        click(&mut app, place);
+        assert!(app.view.selected == Some(id) && app.pen().is_none());
+        click(&mut app, place);
+        let pen = app.pen().expect("not writing");
+        assert!(app.sees_graph() && app.files.cursors(pen).unwrap().0.line_of(app.files.cursors(pen).unwrap().1.main().to) == 2);
+        // its box gets higher, and what you typed is there
+        let was = high(&app);
+        for _ in 0..12 { app.key(Press::Enter, Held::default()); }
+        app.typed("milk");
+        still(&mut app);
+        assert!(high(&app) > was + 100.0 && app.view.drafts[&0].rows.len() == 19 && app.unsaved());
+        assert!(app.view.drafts[&0].rows.iter().any(|r| r.parts.iter().any(|p| p.text.contains("milk"))));
+        // all of it, and gone: nothing outside of the box is
+        app.key(Press::Char('a'), Held { ctrl: true, ..Held::default() });
+        app.key(Press::Backspace, Held::default());
+        still(&mut app);
+        assert!(high(&app) < was && app.pen().is_some());
+        app.key(Press::Char('z'), Held { ctrl: true, ..Held::default() });
+        // Esc: you're done here, and it's still on the map, not saved
+        app.key(Press::Escape, Held::default()); // from selected to only a cursor
+        app.key(Press::Escape, Held::default());
+        still(&mut app);
+        assert!(app.pen().is_none() && app.boxed.is_none() && app.sees_graph() && app.unsaved() && high(&app) > was + 100.0);
+        // Ctrl Z on the map: it's undone there, and no file opens for that
+        for _ in 0..30 { app.key(Press::Char('z'), Held { ctrl: true, ..Held::default() }); still(&mut app); }
+        assert!(!app.unsaved() && app.view.drafts.is_empty() && app.sees_graph() && files(&app).concat().is_empty());
+        assert!((high(&app) - was).abs() < 0.1);
+        // to the whole file, with the same cursor
+        app.write_here(app.view.plan.tiles[0].unwrap(), Some((3.0, 4.0)));
+        still(&mut app);
+        app.typed("x");
+        let on = app.files.cursors(app.pen().unwrap()).unwrap().1.main().to;
+        app.act(Act::Widen);
+        settle(&mut app);
+        let pen = app.pen().unwrap();
+        assert!(app.boxed.is_none() && !app.sees_graph() && app.files.tile(pen).is_none() && app.files.cursors(pen).unwrap().1.main().to == on);
+        // somewhere else is somewhere else
+        app.show_graph();
+        settle(&mut app);
+        app.write_here(app.view.plan.tiles[0].unwrap(), None);
+        still(&mut app);
+        app.write_here(app.view.plan.tiles[1].unwrap(), None);
+        assert_eq!(app.files.tile(app.pen().unwrap()), Some(1));
+        app.go(0, None, None);
+        assert!(app.pen().is_none() && app.boxed.is_none());
+        // its file is broken, and nothing of it is on the map: then you go on in the whole file, at the same letter
+        still(&mut app);
+        app.write_here(app.view.plan.tiles[0].unwrap(), Some((2.0, 3.0)));
+        still(&mut app);
+        let on = app.files.cursors(app.pen().unwrap()).unwrap().1.main().to;
+        let mut broken = shop(&[5]);
+        broken.map.tiles.clear();
+        broken.texts = app.view.world.texts.clone();
+        app.news(News::Ready(broken));
+        settle(&mut app);
+        let pen = app.pen().expect("thrown out");
+        assert!(app.boxed.is_none() && !app.sees_graph() && app.files.cursors(pen).unwrap().1.main().to == on);
     }
 }

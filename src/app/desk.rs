@@ -27,6 +27,9 @@ pub struct Tab { pub id: u64, pub root: PathBuf, pub app: App, orders: Sender<Or
 // for whoever reads that project from now on. It ends when its tab is closed
 pub struct Job { pub id: u64, pub project: Project, pub orders: Receiver<Order> }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Ask { All, Project(u64), File } // `File`: one, of the project you see
+
 pub struct Desk {
     pub tabs: Vec<Tab>,
     pub at: Option<u64>, // the one you see. None: the start page
@@ -43,7 +46,7 @@ pub struct Desk {
     inside: Vec<PathBuf>, // but there are projects in there
     zones: Zones,
     down: Option<Act>, // a button that's down
-    asking: Option<Option<u64>>, // this tab isn't saved, and you want to close it. None in it: all of them, with the window
+    asking: Option<Ask>, // something isn't saved, and you want to close it
     size: (f64, f64),
 }
 
@@ -75,7 +78,9 @@ impl Desk {
         let looked = Looked::open(memory.as_ref().map(|m| m.with_extension("seen.json")));
         // a check only writes in a copy that's made for it
         let inside = (self.keep || root.join(places::MAY).exists()).then(|| root.clone());
-        let app = App::new(self.char_width, memory, inside);
+        let locked = inside.is_none();
+        let mut app = App::new(self.char_width, memory.clone(), inside);
+        app.write_in(root.clone(), locked, memory.map(|m| m.with_extension("typed.json")));
         let ((orders, listen), stop) = (channel(), Stop::default());
         self.jobs.push(Job { id, project: Project::new(root.clone(), Reader::new(self.careful, stop.clone()), looked, app.since()), orders: listen });
         self.recent.retain(|r| *r != root);
@@ -101,21 +106,22 @@ impl Desk {
     fn close(&mut self, id: u64) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
         tab.app.written();
-        if !tab.app.yours.pending() { return self.shut(id) }
+        if !tab.app.unsaved() { return self.shut(id) }
         self.show(Some(id));
-        self.asking = Some(Some(id));
+        self.asking = Some(Ask::Project(id));
     }
     pub fn quit(&mut self) {
         for tab in &mut self.tabs { tab.app.written(); }
-        if self.tabs.iter().any(|t| t.app.yours.pending()) { self.asking = Some(None); } else { self.close = true; }
+        if self.tabs.iter().any(|t| t.app.unsaved()) { self.asking = Some(Ask::All); } else { self.close = true; }
     }
     fn answer(&mut self, answer: Answer) {
         let Some(which) = self.asking.take() else { return };
+        if which == Ask::File { if let Some(app) = self.app() { app.answered(answer); } return }
         if answer == Answer::Stay { return }
-        for tab in self.tabs.iter_mut().filter(|t| t.app.yours.pending() && which.is_none_or(|id| id == t.id)) {
+        for tab in self.tabs.iter_mut().filter(|t| t.app.unsaved() && (which == Ask::All || which == Ask::Project(t.id))) {
             if answer == Answer::Drop { tab.app.forget(); } else if !tab.app.commit() { let id = tab.id; return self.show(Some(id)) } // it says why, and stays open
         }
-        match which { Some(id) => self.shut(id), None => self.close = true }
+        if let Ask::Project(id) = which { self.shut(id); } else { self.close = true; }
     }
 
     fn shut(&mut self, id: u64) {
@@ -183,11 +189,14 @@ impl Desk {
         } else if let Some(app) = self.app() { app.pressed(x, y - BAR, button); }
     }
     pub fn released(&mut self, x: f64, y: f64) {
-        let Some(down) = self.down.take() else { if let Some(app) = self.app() { app.released(x, y - BAR); } return };
+        let Some(down) = self.down.take() else { if let Some(app) = self.app() { app.released(x, y - BAR); self.listen(); } return };
         let here = self.zones.at(x, y).map(|z| z.act.clone());
         if here.as_ref() == Some(&down) || matches!((&here, &down), (Some(Act::Tab(a)), Act::Close(b)) if a == b) { self.act(down); }
     }
     pub fn wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, held: Held) { if y >= BAR && self.asking.is_none() && let Some(app) = self.app() { app.wheel(x, y - BAR, dx, dy, held); } }
+
+    // a file isn't saved, and you closed its last tab
+    fn listen(&mut self) { if self.app().is_some_and(|a| a.asks().is_some()) { self.asking = Some(Ask::File); } }
 
     pub fn key(&mut self, key: Press, held: Held) {
         if self.asking.is_some() { match key { Press::Enter => self.answer(Answer::Save), Press::Escape => self.answer(Answer::Stay), _ => {} } return }
@@ -197,13 +206,13 @@ impl Desk {
             Press::Char('o') if held.ctrl => { self.pick = true; return }
             Press::Char('t') if held.ctrl => return self.show(None),
             Press::Char('q') if held.ctrl => return self.quit(),
-            Press::Char('w') if held.ctrl && self.app().is_some_and(App::close_tab) => return,
+            Press::Char('w') if held.ctrl && self.app().is_some_and(App::close_tab) => return self.listen(),
             Press::Char('w') if held.ctrl => return match self.at { Some(id) => self.close(id), None if self.tabs.is_empty() => self.close = true, None => self.back() },
             Press::Char(c @ '1'..='9') if held.ctrl => { if let Some(tab) = self.tabs.get(c as usize - '1' as usize) { let id = tab.id; self.show(Some(id)); } return }
             _ => {}
         }
         match (self.app(), key) {
-            (Some(app), _) => app.key(key, held),
+            (Some(app), _) => { app.key(key, held); self.listen(); }
             (None, Press::Escape) => self.back(),
             (None, Press::Enter) => self.pick = true,
             _ => {}
@@ -266,20 +275,31 @@ impl Desk {
             let words = p.cut(Font::Ui, 13.0, r.right() - left - if room { 28.0 } else { 6.0 }, &name);
             p.text(left, middle, Font::Ui, 13.0, if here { BRIGHT } else { DIM }, &words);
             if over { p.fill(close, 4.0, HOVER); }
-            if tab.app.yours.pending() && !over { p.dot(if room { close.x + 10.0 } else { r.right() - 8.0 }, middle, 4.0, BRIGHT); } // not saved yet, like in an editor
+            if tab.app.unsaved() && !over { p.dot(if room { close.x + 10.0 } else { r.right() - 8.0 }, middle, 4.0, BRIGHT); } // not saved yet, like in an editor
             else if room && (here || hot || over) { p.squeezed(close.x + 10.0, middle, Side::Middle, Font::Ui, 14.0, 20.0, if over { BRIGHT } else { DIM }, "×"); }
         }
         button(p, zones, x + 2.0, middle, "+", 9.0, if self.at.is_none() { BRIGHT } else { DIM }, self.at.is_none().then_some(PANEL), Act::NewTab, "");
     }
 
-    fn draw_question(&self, p: &mut Painter, zones: &mut Zones, which: Option<u64>) {
+    fn draw_question(&self, p: &mut Painter, zones: &mut Zones, which: Ask) {
         let (w, h) = self.size;
         let all = rect(0.0, 0.0, w, h);
         zones.block(p, all);
         p.fill(all, 0.0, color(0).part(0.6));
-        let names: Vec<String> = self.tabs.iter().zip(self.names()).filter(|(t, _)| t.app.yours.pending() && which.is_none_or(|id| id == t.id)).map(|(_, name)| name).collect();
+        let tabs: Vec<(&Tab, String)> = self.tabs.iter().zip(self.names()).filter(|(t, _)| match which { Ask::All => t.app.unsaved(), Ask::Project(id) => t.id == id, Ask::File => self.at == Some(t.id) }).collect();
         let wide = 460.0f64.min(w - 24.0).max(0.0);
-        let words = format!("You have notes or moved boxes that aren’t saved in {}. If you don’t save, {} back to how you last saved {}.", names.join(", "), if names.len() > 1 { "those go" } else { "it goes" }, if names.len() > 1 { "them" } else { "it" });
+        let (head, words) = if which == Ask::File {
+            let name = tabs.first().and_then(|t| t.0.app.asks()).unwrap_or_default();
+            (format!("Save {name}?"), "If you don’t save, what you wrote in it since the last time is gone.".into())
+        } else {
+            let what: Vec<String> = tabs.iter().map(|(tab, name)| {
+                let mut list = tab.app.unsaved_files();
+                if list.len() > 6 { let more = list.len() - 5; list.truncate(5); list.push(format!("{more} more files")); }
+                if tab.app.yours.pending() { list.push("your notes or moved boxes".into()); }
+                format!("{name}: {}.", list.join(", "))
+            }).collect();
+            (if tabs.len() > 1 { "Save your projects?".into() } else { "Save your project?".to_string() }, format!("Not saved yet in {} If you don’t save, those go back to how they were.", what.join(" And in ")))
+        };
         let mut lines = flow(p, &[dim(words)], wide - 44.0);
         lines.truncate(8);
         let high = 118.0 + lines.len() as f64 * 19.0;
@@ -287,7 +307,7 @@ impl Desk {
         p.shadow(rect(r.x, r.y + 8.0, r.w, r.h), 10.0, 32.0, color(0).part(0.8));
         p.fill(r, 10.0, color(0x222222));
         p.border(r, 10.0, 1.0, color(0x4A4A4A));
-        p.squeezed(r.x + 22.0, r.y + 30.0, Side::Left, Font::UiBold, 15.0, wide - 44.0, BRIGHT, if names.len() > 1 { "Save your Strata projects?" } else { "Save your Strata project?" });
+        p.squeezed(r.x + 22.0, r.y + 30.0, Side::Left, Font::UiBold, 15.0, wide - 44.0, BRIGHT, &head);
         write(p, &lines, r.x + 22.0, r.y + 50.0, 19.0);
         let (mut x, middle) = (r.right() - 22.0, r.bottom() - 32.0);
         for (words, answer) in [("Save", Answer::Save), ("Don’t save", Answer::Drop), ("Cancel", Answer::Stay)] {

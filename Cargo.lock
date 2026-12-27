@@ -1907,6 +1907,8 @@ dependencies = [
  "serde_json",
  "swash",
  "syn 2.0.119",
+ "unicode-segmentation",
+ "unicode-width",
  "wgpu",
  "winit",
 ]

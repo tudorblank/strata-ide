@@ -54,7 +54,7 @@ struct Made { code: HashMap<String, Own>, tests: HashMap<String, Own>, notes: Ve
 
 // how all of it was. `shown`: were you looking at the map with the tests
 #[derive(Clone, PartialEq)]
-struct Step { shown: bool, made: Made }
+struct Step { shown: bool, made: Made, when: f64 }
 
 // what came in from the project
 #[derive(Default, PartialEq, Debug)]
@@ -158,7 +158,7 @@ impl Yours {
 
     // Before you change something. Undo comes back to here
     pub fn step(&mut self, shown: bool) {
-        self.steps.push(Step { shown, made: self.all() });
+        self.steps.push(Step { shown, made: self.all(), when: self.now });
         if self.steps.len() > STEPS { self.steps.remove(0); }
         self.undone.clear();
     }
@@ -244,10 +244,12 @@ impl Yours {
 
     // the map you were looking at when you did what's undone next
     pub fn next_undo(&self, back: bool) -> Option<bool> { if back { self.steps.last() } else { self.undone.last() }.map(|s| s.shown) }
+    // and when that was
+    pub fn when(&self, back: bool) -> Option<f64> { if back { self.steps.last() } else { self.undone.last() }.map(|s| s.when) }
     // `back`: or not after all. true: boxes moved
     pub fn undo(&mut self, back: bool) -> bool {
         let Some(to) = (if back { self.steps.pop() } else { self.undone.pop() }) else { return false };
-        let now = Step { shown: to.shown, made: self.all() };
+        let now = Step { shown: to.shown, made: self.all(), when: to.when };
         let moved = now.made.code != to.made.code || now.made.tests != to.made.tests;
         if back { self.undone.push(now); } else { self.steps.push(now); }
         self.put_back(to.made);

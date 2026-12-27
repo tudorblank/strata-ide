@@ -12,7 +12,7 @@ impl App {
         p.fill(rect(bar.x, bar.bottom() - 1.0, bar.w, 1.0), 0.0, EDGE);
         let (now, changed) = (self.leaf(), self.view.changed().len());
         let errors = self.checked.list.iter().filter(|p| p.level == Level::Error).count();
-        let here = if self.view.about.is_some() { "Problem" } else if self.mode.is_some() { "Answer" } else { match self.view.selected.map(|id| self.view.plan.boxes[id].what) {
+        let here = if self.view.about.is_some() { "Problem" } else if self.mode.is_some() { "Answer" } else if self.view.picked.len() > 1 { "Selected" } else { match self.view.selected.map(|id| self.view.plan.boxes[id].what) {
             None => "", Some(What::Folder) => "Folder", Some(What::File) => "File", Some(What::Member) => "Member", Some(What::Tile) if self.view.start_of(self.view.selected.unwrap_or(0)).is_some() => "Function", Some(What::Tile) if self.is_type() => "Type", Some(What::Tile) => "Code", Some(_) => "Type",
         } };
         let numbered = |name: &str, n: usize| if n > 0 { format!("{name} {n}") } else { name.into() };
@@ -101,17 +101,17 @@ impl App {
         let wide = p.wide(Font::Ui, 13.0, "Note") + 18.0;
         right -= wide + 4.0;
         button(p, zones, right, middle, "Note", 9.0, TEXT, None, Act::NewNote, "A sticky note on the map (N)");
-        if self.yours.pending() {
+        if self.unsaved() {
             let wide = p.wide(Font::Ui, 13.0, "Save") + 22.0;
             right -= wide + 6.0;
             let r = rect(right, middle - 12.5, wide, 25.0);
-            let over = zones.add(p, r, Act::Save, Point::None, "You made something since you last saved this project (Ctrl S)");
+            let over = zones.add(p, r, Act::Save, Point::None, "There’s something you didn’t save yet: code, notes, or moved boxes (Ctrl S on the map saves it all)");
             p.fill(r, 5.0, if over { color(0xA5C4F8) } else { ACCENT });
             p.text(right + 11.0, middle, Font::Ui, 13.0, DARK, "Save");
         }
-        if self.yours.can_undo() {
+        if self.yours.can_undo() || self.files.opened.last(true).is_some() {
             right -= p.wide(Font::Ui, 13.0, "Undo") + 22.0;
-            button(p, zones, right, middle, "Undo", 9.0, TEXT, None, Act::Undo(true), "Undo what you did to a box or a note (Ctrl Z)");
+            button(p, zones, right, middle, "Undo", 9.0, TEXT, None, Act::Undo(true), "Undo the last thing you did, wherever that was (Ctrl Z)");
         }
         for (name, act, tip, on) in [("Tests", Act::Tests, "Show the tests, benchmarks and examples too (T)", self.tests), ("Move boxes", Act::Moving, "Drag boxes instead of the map (M). Or hold Shift while you drag", self.moving)] {
         let wide = p.wide(Font::Ui, 13.0, name) + 18.0 + 19.0;

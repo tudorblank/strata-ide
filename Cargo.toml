@@ -19,6 +19,8 @@ fontdb = "0.23"    # which fonts are installed
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] } # copy and paste
 bytemuck = { version = "1", features = ["derive"] }
 indexmap = "2"     # lists you can look things up in, that keep their order
+unicode-segmentation = "1" # what people see as one letter
+unicode-width = "0.2"     # and how wide it is
 pollster = "1"     # waits for the graphics card
 rfd = "0.18"       # the system's own window to choose a folder
 png = { version = "0.18", optional = true }

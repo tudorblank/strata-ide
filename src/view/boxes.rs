@@ -1,21 +1,19 @@
 use super::*;
 
-// the boxes: each step inside is clearly lighter, and code is dark again. Every box has a line around it, and a file and a type a bar with their name
+// the boxes: each step inside is clearly lighter, and code is dark again. That's how you tell them apart. A line around one means
+// something: you point at it, you selected it, or it's about what you asked. If everything has a line, nothing stands out
 
-// each step inside is clearly lighter, and code is dark again. Every box has a line around it, and a file and a type a bar with their name
 pub(super) const GROUND: Color = color(0x090909);
 const DOTS: Color = color(0x333333);
 const GRID: f64 = 26.0; // this far from each other, up to twice that
-const FOLDER: (u32, u32) = (0x191919, 0x5E5E5E);
-const FILE: (u32, u32) = (0x272727, 0x747474);
-pub(super) const TYPE: (u32, u32) = (0x353535, 0x686868);
-const CODE: (u32, u32) = (0x0F0F0F, 0x505050);
+const FOLDER: u32 = 0x1A1A1A;
+const FILE: u32 = 0x282828;
+pub(super) const TYPE: u32 = 0x383838;
+const CODE: u32 = 0x0F0F0F;
 const CONSTS: u32 = 0x3F2335; // the parts of a type and of a file
 const MEMBERS: u32 = 0x353A20;
 const FUNCTIONS: u32 = 0x202C40;
-const SPLIT: Color = color(0x7E7E7E); // between two of those
-const AROUND: Color = color(0xACACAC); // what's around the box you point at
-const BESIDE: Color = color(0x8E8E8E); // and what's next to it
+const HOLDS: Color = color(0x8E8E8E); // something you asked about is in there
 
 pub(super) const ASIDE: f64 = 0.5; // how much is left of a name that has nothing to do with it
 
@@ -53,6 +51,12 @@ pub fn wrap(p: &mut Painter, text: &str, font: Font, size: f64, room: f64, joint
     lines
 }
 
+// from one color to another
+fn mixed(a: u32, b: u32, t: f64) -> Color {
+    let one = |shift: u32| { let (a, b) = (f64::from(a >> shift & 255), f64::from(b >> shift & 255)); ((a + (b - a) * t).round() as u32) << shift };
+    color(one(16) | one(8) | one(0))
+}
+
 impl View {
     pub(super) fn draw_box(&mut self, p: &mut Painter, id: Id, alpha: f64) {
         let r = self.rect(id);
@@ -65,12 +69,13 @@ impl View {
         let open = self.openness(id);
         p.layer = BOXES + self.lift;
         self.shape(p, id, r, alpha);
-        if b.what == What::Folder && self.lines.is_empty() { self.file_arrows(p, id, open); }
+        if b.what == What::Folder && self.lines.is_empty() && self.picked.is_empty() { self.file_arrows(p, id, open); }
         if open < 1.0 {
             p.layer = COVER + self.lift;
             self.shape(p, id, r, alpha * (1.0 - open));
+            self.edge(p, id, r, alpha * (1.0 - open));
             // nothing we asked about is in here: it steps back
-            self.face(p, id, r, alpha * (1.0 - open) * self.away(id), open);
+            self.face(p, id, r, alpha * (1.0 - open) * self.away(id) * self.part(id), open);
         }
         if open <= 0.0 { return }
 
@@ -79,9 +84,9 @@ impl View {
         let (strip, scale) = (b.header * self.camera.zoom, self.scale(id));
         let folder = b.what == What::Folder;
         // the bar its name is on
-        if matches!(b.what, What::File | What::Type) && strip >= 7.0 {
+        if matches!(b.what, What::File | What::Type) && strip >= 5.0 {
             let round = 8.0f64.min(10.0 * scale.max(0.25)).min(r.h / 3.0);
-            p.inside(rect(r.x, r.y, r.w, strip * 0.92), |p| p.fill(rect(r.x, r.y, r.w, strip + round), round, color(0xFFFFFF).part(alpha * open * 0.085)));
+            p.inside(rect(r.x, r.y, r.w, strip), |p| p.fill(rect(r.x, r.y, r.w, strip + round), round, color(0xFFFFFF).part(alpha * open * 0.085 * self.part(id))));
         }
         p.layer = COVER + self.lift; // above the arrows of what you selected
         // a type is a part of its file, so its name is never as big as the file's
@@ -89,7 +94,8 @@ impl View {
             What::Block => 12.0 * scale,
             What::Type => {
                 let file = b.parent.map_or(strip, |up| plan.boxes[up].header * self.camera.zoom);
-                (strip * 0.55).min(file * 0.36).min(15.0).max(if strip >= 9.0 { 8.0 } else { 0.0 })
+                // and up close it's a bit bigger than the code in there
+                (strip * 0.55).min(file * 0.36).min(15.0).max(if strip >= 9.0 { 8.0 } else { 0.0 }).max((FONT * 1.1 * scale).min(strip * 0.6))
             }
             _ => 22.0f64.min(strip * 0.5).max(if strip >= 8.5 { 10.5 } else { 0.0 }),
         };
@@ -98,12 +104,13 @@ impl View {
             let middle = r.y + strip / 2.0;
             // a small folder has empty space around its files: the name goes right above them
             let left = if folder { b.children.iter().map(|&c| self.rect(c).x).fold(f64::MAX, f64::min) } else { r.x + if b.what == What::File { 18.0 } else { 12.0 } * scale };
-            let seen = alpha * open;
+            let seen = alpha * open * self.part(id);
             match b.section {
                 Some(section) => {
                     let after = left + p.wide(font, size, section.word()) + p.wide(font, size, " ");
                     p.squeezed(left, middle, Side::Left, font, size, r.w, section_color(section).part(seen), section.word());
-                    if b.name != section.word() { p.text(after, middle, Font::Code, size, GREY.part(seen), &b.name); }
+                    let name = self.block_name(id);
+                    if !name.is_empty() { p.text(after, middle, Font::Code, size, GREY.part(seen), name); }
                 }
                 None => p.squeezed(left, middle, Side::Left, font, size, r.w, color(0xE7E7E7).part(seen), &b.name),
             }
@@ -116,14 +123,31 @@ impl View {
         // too small to read in there: on top of the box, always the same size
         if folder && size < 11.0 && r.w > 40.0 {
             p.layer = OVER + self.lift;
-            p.squeezed(r.x + 1.0, r.y - 10.0, Side::Left, Font::UiBold, 12.5, r.w, color(0xE2E2E2).part(alpha * open * self.away(id)), &b.name);
+            p.squeezed(r.x + 1.0, r.y - 10.0, Side::Left, Font::UiBold, 12.5, r.w, color(0xE2E2E2).part(alpha * open * self.away(id) * self.part(id)), &b.name);
         }
         for &child in &b.children { self.draw_box(p, child, alpha * open); }
+        // on top of what's in it, or its colored parts would cover it
+        p.layer = COVER + self.lift;
+        self.edge(p, id, r, alpha * open);
     }
 
-    fn fill_of(&self, id: Id) -> (u32, u32) {
+    // What a colored part says next to its word, without what's right above it: its type. "impl Panel for Canvas" is "impl Panel" in Canvas
+    fn block_name(&self, id: Id) -> &str {
         let b = &self.plan.boxes[id];
-        match (b.what, b.section) { (What::Folder, _) => FOLDER, (What::File, _) => FILE, (_, Some(Section::Consts)) => (CONSTS, 0), (_, Some(Section::Members)) => (MEMBERS, 0), (_, Some(Section::Functions)) => (FUNCTIONS, 0), _ => TYPE }
+        let Some(section) = b.section.filter(|s| b.name != s.word()) else { return "" };
+        let alone = b.parent.is_some_and(|up| self.plan.boxes[up].children.iter().filter(|&&c| self.plan.boxes[c].section == Some(section)).count() == 1);
+        match b.name.split_once(" for ") {
+            Some((first, _)) if section == Section::Functions => first,
+            _ if section == Section::Members && alone => "",
+            None if section == Section::Functions && b.name.starts_with("impl") && !b.name.contains('<') => "",
+            _ => &b.name,
+        }
+    }
+
+    fn fill_of(&self, id: Id) -> Color {
+        let b = &self.plan.boxes[id];
+        // it steps back: closer to the ground
+        mixed(match (b.what, b.section) { (What::Folder, _) => FOLDER, (What::File, _) => FILE, (_, Some(Section::Consts)) => CONSTS, (_, Some(Section::Members)) => MEMBERS, (_, Some(Section::Functions)) => FUNCTIONS, _ => TYPE }, 0x090909, self.aside[id] * 0.5)
     }
 
     // The dots on the ground. They're part of the map, so they move and zoom with it. Twice as big is the same picture again,
@@ -136,36 +160,43 @@ impl View {
         p.grid(rect(0.0, 0.0, self.w, self.h), (from.0.rem_euclid(step), from.1.rem_euclid(step)), step, part, 1.1, DOTS);
     }
 
-    pub(super) fn shape(&self, p: &mut Painter, id: Id, r: Rect, alpha: f64) {
+    fn round(&self, id: Id, r: Rect) -> f64 { 8.0f64.min(10.0 * self.scale(id).max(0.25)).min(r.h / 3.0) }
+    // the line around it, if there's a reason for one
+    fn edge(&self, p: &mut Painter, id: Id, r: Rect, alpha: f64) {
         let b = &self.plan.boxes[id];
-        let (chosen, over) = (self.selected == Some(id), self.hover.at == Some(id));
-        let round = |id: Id, r: Rect| 8.0f64.min(10.0 * self.scale(id).max(0.25)).min(r.h / 3.0);
-        let (fill, line) = self.fill_of(id);
-        // A part of something fills it from side to side: it's a piece of that shape, so also its corners are right. And a line above it
-        if b.what == What::Block && let Some(up) = b.parent.filter(|&up| !self.plan.boxes[up].own) {
+        if b.what == What::Block { return }
+        let holds = self.quiet && self.openness(id) <= 0.5 && self.spread.contains_key(&id) && b.what != What::Folder;
+        let (ink, thick) = if self.grab == Some(id) { (ACCENT, 2.0) } else if self.is_chosen(id) { (WHITE, 2.0) } else if self.hover.at == Some(id) { (WHITE.part(0.7), 1.5) } else if holds { (HOLDS, 1.25) } else { return };
+        // a tiny one doesn't need a thick line
+        p.border(r, self.round(id, r), f64::min(thick, r.h / 6.0).max(0.75), ink.part(alpha));
+    }
+
+    fn shape(&self, p: &mut Painter, id: Id, r: Rect, alpha: f64) {
+        let b = &self.plan.boxes[id];
+        let fill = self.fill_of(id);
+        // A part of something fills it from side to side: it's a piece of that shape, so also its corners are right.
+        // Two of the same color against each other: every other one is a bit lighter, that's enough to tell them apart
+        if b.what == What::Block && let Some(up) = b.parent {
             let whole = self.rect(up);
+            let twin = self.plan.boxes[up].children.iter().take_while(|&&c| c != id).filter(|&&c| self.plan.boxes[c].section == b.section).count() % 2 == 1;
+            // onto whole pixels, or the ground shines through between two of them
+            let r = rect(r.x.round(), r.y.round(), r.right().round() - r.x.round(), r.bottom().round() - r.y.round());
             p.inside(r, |p| {
-                p.fill(whole, round(up, whole), color(fill).part(alpha));
-                let thick = (2.0 * self.scale(id)).clamp(0.5, 1.5);
-                let ink = |other: bool| if other { SPLIT.part(alpha) } else { section_color(b.section.unwrap_or(Section::Functions)).part(alpha * 0.35) };
-                p.fill(rect(r.x, r.y, r.w, thick), 0.0, ink(b.starts.1));
-                if r.x > whole.x + 1.0 { p.fill(rect(r.x, r.y, thick, r.h), 0.0, ink(b.starts.0)); }
+                p.fill(whole, self.round(up, whole), fill.part(alpha));
+                if twin { p.fill(whole, self.round(up, whole), color(0xFFFFFF).part(alpha * 0.045)); }
             });
             return;
         }
-        let round = round(id, r);
-        p.fill(r, round, color(fill).part(alpha));
-        if self.grab == Some(id) { p.border(r, round, 2.0, ACCENT.part(alpha)); return }
-        if b.what == What::Block { return p.border(r, round, 1.0, SPLIT.part(alpha * 0.6)) }
-        let holds = self.quiet && self.spread.contains_key(&id) && b.what != What::Folder;
-        let edge = if chosen { WHITE } else if b.fresh { FRESH.part(if self.unread.contains(&id) { 0.6 } else { 0.2 }) } else if self.around.contains(&id) { if over { WHITE.part(0.85) } else { AROUND } } else if holds || self.beside(id) { BESIDE } else { color(line) };
-        // a tiny one doesn't need a thick line
-        let thick: f64 = if chosen { 2.5 } else if self.around.contains(&id) { 1.75 } else { 1.25 };
-        p.border(r, round, thick.min(r.h / 6.0).max(0.75), edge.part(alpha));
+        let round = self.round(id, r);
+        p.fill(r, round, fill.part(alpha));
+        // Something in here changed. Open, you see where, and closed this says so. A ring: you haven't read it yet. No room for one? Then a
+        // yellow edge, like code that changed
+        if !b.fresh || self.openness(id) > 0.5 { return }
+        let unread = self.unread.contains(&id);
+        if r.w > 80.0 && r.h > 40.0 {
+            if unread { p.ring(r.right() - 11.0, r.y + 11.0, 3.5, 1.5, FRESH.part(alpha)); } else { p.dot(r.right() - 11.0, r.y + 11.0, 2.5, FRESH.part(alpha * 0.4)); }
+        } else if r.h > 5.0 { p.inside(rect(r.x, r.y, 2.0, r.h), |p| p.fill(r, round, FRESH.part(alpha * if unread { 0.9 } else { 0.35 }))); }
     }
-
-    // next to the box you point at, so you see what you can choose from
-    pub(super) fn beside(&self, id: Id) -> bool { let up = self.plan.boxes[id].parent; self.around.iter().find(|&&a| self.plan.boxes[a].what != What::Block).is_some_and(|&a| up.is_some() && self.plan.boxes[a].parent == up) }
 
     // a closed box: what it's called and what it's for
     pub(super) fn face(&mut self, p: &mut Painter, id: Id, r: Rect, alpha: f64, open: f64) {
@@ -272,17 +303,22 @@ impl View {
         let tile = &world.map.tiles[b.tile];
         let (zoom, open) = (self.scale(id), self.openness(id));
         let lit = self.lit.get(&b.tile).copied();
-        let (chosen, over) = (self.selected == Some(id), self.hover.at == Some(id));
+        let (chosen, over) = (self.is_chosen(id), self.hover.at == Some(id));
         let whole = alpha;
-        // looking at one thing from far away: the rest steps back
-        if self.lit.len() > 1 && lit.is_none() { alpha *= if self.quiet { ASIDE } else { ASIDE + (1.0 - ASIDE) * open }; }
+        // this isn't an answer to your question: it steps back
+        if self.quiet && self.lit.len() > 1 && lit.is_none() { alpha *= ASIDE; }
 
         let round = 6.0f64.min(6.0 * zoom + 1.0).min(r.h / 3.0);
         // it steps back, but the arrows behind it shouldn't come through
-        if alpha < whole && let Some(up) = b.parent { p.fill(r, round, color(self.fill_of(up).0).part(whole * 0.75)); }
-        p.fill(r, round, color(CODE.0).part(alpha));
-        let edge = if chosen { Some(WHITE) } else if let Some((_, side)) = lit { Some(side) } else if tile.late || self.wrong(b.tile) { Some(GONE) } else if b.fresh { Some(if self.unread.contains(&id) { FRESH } else { FRESH.part(0.35) }) } else if self.grab == Some(id) { Some(ACCENT) } else if over { Some(WHITE.part(0.85)) } else if self.beside(id) { Some(BESIDE) } else if r.h > 5.0 { Some(color(CODE.1)) } else { None };
-        if let Some(edge) = edge { p.border(r, round, if chosen { 2.5 } else if over || lit.is_some() || self.grab == Some(id) { 1.75 } else { 1.0 }, edge.part(alpha)); }
+        if alpha < whole && let Some(up) = b.parent { p.fill(r, round, self.fill_of(up).part(whole * 0.75)); }
+        p.fill(r, round, color(CODE).part(alpha));
+        let writing = self.carets.as_ref().is_some_and(|c| c.tile == b.tile);
+        let edge = if writing { Some(ACCENT) } else if chosen { Some(WHITE) } else if let Some((_, side)) = lit { Some(side) } else if tile.late || self.wrong(b.tile) { Some(GONE) } else if self.grab == Some(id) { Some(ACCENT) } else if over { Some(WHITE.part(0.7)) } else { None };
+        if let Some(edge) = edge { p.border(r, round, if chosen { 2.0 } else { 1.5 }, edge.part(alpha)); }
+        let draft = self.drafts.contains_key(&b.tile);
+        alpha *= self.part(id);
+        // It changed: a yellow edge on its left, like the lines that did have up close
+        if (b.fresh || draft) && r.h > 5.0 { p.inside(rect(r.x, r.y, (3.0 * zoom).clamp(1.5, 3.0), r.h), |p| p.fill(r, round, FRESH.part(alpha * if draft || self.unread.contains(&id) { 0.9 } else { 0.35 }))); }
 
         if tile.off { alpha *= GRAY; }
         let ink = COLORS[kind_color(tile.kind)];
@@ -295,6 +331,8 @@ impl View {
         if open <= 0.0 { return }
         let alpha = alpha * open;
         p.inside(r, |p| self.draw_code(p, id, r, zoom, alpha, chosen, over));
+        // you didn't save this yet
+        if draft && !writing && r.w > 40.0 && r.h > 14.0 { p.dot(r.right() - 7.0, r.y + 7.0, 2.5, WHITE.part(alpha)); }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -303,32 +341,44 @@ impl View {
         let tile = &self.world.map.tiles[b.tile];
         let (line, char, left, top) = (LINE * zoom, self.char_width * zoom, r.x + PAD * zoom, r.y + TOP * zoom);
         let first = (-top / line).floor().max(0.0) as usize;
-        let last = (((self.h - top) / line).ceil().max(0.0) as usize).min(tile.code.len());
-        let y = |n: usize| top + n as f64 * line;
-        for &n in tile.changed.iter().filter(|&&n| n >= first && n < last) {
+        // you wrote in it: then its rows aren't the lines of the map anymore
+        let draft = self.drafts.get(&b.tile);
+        let parts = self.world.parts(b.tile);
+        let known = |row: usize| draft.map_or(Some(row), |d| d.rows[row].known);
+        let shift = self.plan.fits.get(&b.tile).filter(|_| draft.is_some());
+        let row_of = |n: usize| shift.and_then(|f| f.lines.get(n)).map_or(n, |now| now.0);
+        let same = |n: usize| draft.is_none_or(|d| d.rows.get(row_of(n)).is_some_and(|r| r.known == Some(n)));
+        let last = (((self.h - top) / line).ceil().max(0.0) as usize).min(draft.map_or(tile.code.len(), |d| d.rows.len()));
+        let y = |row: usize| top + row as f64 * line;
+        for n in (first..last).filter(|&n| known(n).is_none_or(|n| tile.changed.binary_search(&n).is_ok())) {
             p.fill(rect(r.x, y(n), r.w, line), 0.0, FRESH.part(alpha * 0.09));
             p.fill(rect(r.x, y(n), 3.0 * zoom, line), 0.0, FRESH.part(alpha));
         }
         // a red edge where lines were taken away. Rest on it to read them
-        for (n, _) in &tile.removed { p.fill(rect(r.x, y(*n) - 2.5 * zoom, 9.0 * zoom, 5.0 * zoom), 0.0, GONE.part(alpha)); }
+        for (n, _) in &tile.removed { p.fill(rect(r.x, y(row_of(*n)) - 2.5 * zoom, 9.0 * zoom, 5.0 * zoom), 0.0, GONE.part(alpha)); }
         let mark = |n: usize, column: usize, long: usize| rect(left + column as f64 * char - 2.0 * zoom, y(n) + line * 0.06, long as f64 * char + 4.0 * zoom, line * 0.88);
-        for &(n, column, long) in self.found.get(&b.tile).into_iter().flatten().filter(|f| f.0 >= first && f.0 < last) { p.fill(mark(n, column, long), 3.0 * zoom, color(0xFFFFFF).part(alpha * 0.22)); }
-        if chosen && let Some(target) = self.target { p.fill(rect(r.x, y(target), r.w, line), 0.0, color(0xFFFFFF).part(0.1)); }
+        for &(n, column, long) in self.found.get(&b.tile).into_iter().flatten().filter(|f| same(f.0) && row_of(f.0) >= first && row_of(f.0) < last) { p.fill(mark(row_of(n), column, long), 3.0 * zoom, color(0xFFFFFF).part(alpha * 0.22)); }
+        if chosen && let Some(target) = self.target { p.fill(rect(r.x, y(row_of(target)), r.w, line), 0.0, color(0xFFFFFF).part(0.1)); }
+        let carets = self.carets.as_ref().filter(|c| c.tile == b.tile);
+        if let Some(c) = carets {
+            p.fill(rect(r.x, y(c.row), r.w, line), 0.0, color(0xFFFFFF).part(alpha * 0.06));
+            for &(row, from, long, ink) in &c.marks { p.fill(rect(left + from * char, y(row), long * char, line), 0.0, ink.part(alpha)); }
+        }
         // far away it's only still here because it fades out: nobody sees these letters, and there can be hundreds of thousands
         if FONT * zoom < 3.0 { return }
         for &m in &b.members { self.draw_member(p, m, alpha); }
-        let parts = self.world.parts(b.tile);
         // why it's gray, on the right of its first line, if there's room
         let whole = if tile.off { vec![(0, 0, tile.why.clone())] } else { Vec::new() };
-        for (n, _, why) in tile.gray.iter().chain(&whole).filter(|g| g.0 >= first && g.0 < last && !g.2.is_empty()) {
+        for (n, _, why) in tile.gray.iter().chain(&whole).filter(|g| same(g.0) && row_of(g.0) >= first && row_of(g.0) < last && !g.2.is_empty()) {
             let size = 11.0 * zoom;
             let used = left + letters(&tile.code[*n]) as f64 * char + 20.0 * zoom;
-            if used + p.wide(Font::Ui, size, why) < r.right() { p.squeezed(r.right() - 8.0 * zoom, y(*n) + line / 2.0, Side::Right, Font::Ui, size, r.w, WHITE.part(if tile.off { alpha } else { alpha * GRAY }), why); }
+            if used + p.wide(Font::Ui, size, why) < r.right() { p.squeezed(r.right() - 8.0 * zoom, y(row_of(*n)) + line / 2.0, Side::Right, Font::Ui, size, r.w, WHITE.part(if tile.off { alpha } else { alpha * GRAY }), why); }
         }
         let told = self.told_lines(b.tile);
-        for (n, parts) in parts.iter().enumerate().take(last).skip(first) {
-            let alpha = if told.as_ref().is_some_and(|t| !t.contains(&n)) { alpha * 0.5 } else { alpha };
-            let alpha = if tile.gray.iter().any(|g| g.0 <= n && n <= g.1) { alpha * GRAY } else { alpha };
+        for n in first..last {
+            let parts = match draft { Some(d) => &d.rows[n].parts, None => &parts[n] };
+            let alpha = if told.as_ref().is_some_and(|t| known(n).is_some_and(|n| !t.contains(&n))) { alpha * 0.5 } else { alpha };
+            let alpha = if known(n).is_some_and(|n| tile.gray.iter().any(|g| g.0 <= n && n <= g.1)) { alpha * GRAY } else { alpha };
             let middle = y(n) + line / 2.0;
             for part in parts {
                 let link = part.link.map(|l| &tile.links[l]);
@@ -341,13 +391,15 @@ impl View {
                 if part.link.is_some() && over && part.link == self.hover.link { p.fill(rect(x, middle + line * 0.36, letters(&part.text) as f64 * char, zoom.max(1.0)), 0.0, COLORS[part.color].part(alpha)); }
             }
         }
-        self.draw_mistakes(p, b.tile, tile, r, zoom, alpha, (first, last), &y);
+        // what the compiler says is about what's saved
+        if draft.is_none() { self.draw_mistakes(p, b.tile, tile, r, zoom, alpha, (first, last), &y); }
+        if let Some(c) = carets { self.draw_carets(p, c, r, zoom, alpha); }
     }
 
     // a member in the code: a row with how often it's used and a dot, where its arrows end
     fn draw_member(&self, p: &mut Painter, id: Id, alpha: f64) {
         let (b, zoom, r) = (&self.plan.boxes[id], self.scale(id), self.rect(id));
-        if r.y > self.h || r.bottom() < 0.0 { return }
+        if r.w <= 0.0 || r.y > self.h || r.bottom() < 0.0 { return }
         let member = &self.world.map.tiles[b.tile].members[b.number];
         let ink = COLORS[member_color(member)];
         let much = if self.selected == Some(id) { 0.26 } else if self.marks == Some((b.tile, Some(b.number))) { 0.18 } else if member.inside.is_none() { 0.075 } else { 0.05 };

@@ -12,6 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 use crate::draw::fonts::Font;
 use crate::draw::ink::{BRIGHT, COLORS, DIM, FAINT, FRESH, GONE, IN, TEXT};
 use crate::map::code::{kind_color, member_color, FN, MEMBER};
+use crate::places::{System, SYSTEM};
 use crate::map::data::{count, has_word, How, Kind, Link, Path, Place, Since, Tile, When, BORROW, CHANGE, CRASH, INDEX, LEND, MAKE, MAY, PASS, READ};
 use crate::map::graph::Step;
 use crate::map::intro::Part;
@@ -33,11 +34,17 @@ pub const SHARED: [&str; 5] = ["", "shared", "only looks", "can change it", "doe
 const LONG: usize = 8; // lines: an introduction that's worth a place in the list
 const SHORT: usize = 9; // that many you see at once
 type Keys = &'static [(&'static str, &'static str)];
-const KEYS: [(&str, Keys); 5] = [
-    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Click a file again", "open it"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
+// these are others on every system, like in VS Code
+const LINUX: bool = matches!(SYSTEM, System::Linux);
+const COPIES: &str = if LINUX { "Ctrl Shift Alt ↑ ↓" } else { "Shift Alt ↑ ↓" };
+const BESIDE: &str = if LINUX { "Shift Alt ↑ ↓" } else { "Ctrl Alt ↑ ↓" };
+const KEYS: [(&str, Keys); 7] = [
+    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Ctrl Click", "select one more, or one less"), ("Click a file again", "open it"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
     ("About what you selected", &[("Enter", "open its file"), ("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it in the Block View"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one"), ("F8", "the next problem"), ("Shift F8", "the one before")]),
+    ("Write", &[("Double click code", "write in it, on the map"), ("Wheel, writing", "scroll"), ("Ctrl Wheel", "zoom the map"), ("Click in a file", "write there"), ("Esc", "done writing"), ("Ctrl Click a name", "go to what it is"), ("F12", "the same, at the cursor"), ("Ctrl S", "save this file"), ("Ctrl Z", "undo"), ("Ctrl Shift Z", "or not after all"), ("Ctrl F", "find"), ("Ctrl H", "find and replace"), ("F3", "the next one"), ("Ctrl G", "go to a line"), ("Ctrl Shift I", "format it, with rustfmt")]),
+    ("Write faster", &[("Tab, Shift Tab", "further in, or back"), ("Alt ↑ ↓", "move the line"), (COPIES, "copy the line"), ("Ctrl Shift K", "take the line away"), ("Ctrl Enter", "a new line below"), ("Ctrl /", "a comment, or not"), ("Ctrl D", "the next same word too"), ("Ctrl Shift L", "all of them"), (BESIDE, "one more cursor"), ("Alt Click", "a cursor there too"), ("Shift Alt Drag", "a block of columns"), ("Shift Alt → ←", "select more, or less"), ("Ctrl Shift \\", "the other bracket")]),
     ("Tabs and views", &[("Drag a tab", "put it anywhere"), ("Drag an edge", "more room"), ("Double click a tab", "only that one"), ("Ctrl \\", "split a file"), ("Ctrl Tab", "the next one here"), ("Ctrl W", "close it"), ("Esc", "back to the graph")]),
-    ("Make it yours", &[("N", "a note, at the mouse"), ("M", "move boxes, or stop"), ("Shift Drag", "move a box"), ("Ctrl Z", "undo that"), ("Ctrl Shift Z", "or not after all"), ("Ctrl S", "save your notes and boxes")]),
+    ("Make it yours", &[("N", "a note, at the mouse"), ("M", "move boxes, or stop"), ("Shift Drag", "move a box"), ("Ctrl Z", "undo the last thing"), ("Ctrl Shift Z", "or not after all"), ("Ctrl S", "save everything")]),
     ("Projects", &[("F5", "read all of it again"), ("Ctrl O", "open a folder"), ("Ctrl T", "a new tab"), ("Ctrl PageDown", "the next project"), ("Ctrl W", "close this one")]),
 ];
 // These start closed. What you open or close yourself stays that way
@@ -90,6 +97,7 @@ impl Panel<'_> {
         }
         if let Some(mode) = mode { return self.answer(mode, data) }
         let Some(id) = selected else { return self.intro() };
+        if self.view.picked.len() > 1 { return self.picked() }
         let mut items = match (self.view.what(id), near) {
             (Some((tile, Some(member))), _) => self.member(id, tile, member),
             (Some((tile, None)), Some(near)) => self.tile(tile, near),
@@ -103,6 +111,18 @@ impl Panel<'_> {
         if self.view.plan.boxes[id].own { items.insert(items.iter().position(|i| matches!(i, Item::Head { .. })).unwrap_or(items.len()), wide("Put its boxes back in Strata’s order", Act::LetGo(id))); }
         let at = items.iter().position(|i| matches!(i, Item::Head { .. })).unwrap_or(items.len());
         items.splice(at..at, own);
+        items
+    }
+
+    // what you picked by hand
+    fn picked(&self) -> Items {
+        let (view, plan) = (self.view, &self.view.plan);
+        let row = |id: Id| match view.what(id) {
+            Some((tile, _)) => self.row(tile, None),
+            None => self.link_to(id, &plan.boxes[id].name, plan.up(id).nth(1).map_or(String::new(), |up| plan.boxes[up].name.clone())),
+        };
+        let mut items = vec![title(format!("{} selected", view.picked.len())), note("Ctrl Click takes one more, or one less. Esc lets go of all of them."), head("On the map", None, DIM)];
+        items.extend(long(view.picked.clone(), 40, |id| vec![row(id)]));
         items
     }
 

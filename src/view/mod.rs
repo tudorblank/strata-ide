@@ -6,6 +6,7 @@ pub mod layout;
 pub mod marks;
 pub mod order;
 pub mod question;
+pub mod writing;
 
 pub use arrows::{End, Line};
 pub use camera::Camera;
@@ -21,18 +22,21 @@ use crate::draw::ink::{ACCENT, COLORS, FRESH, GONE, GREY, IN, OUT, WHITE};
 use crate::draw::paint::{color, Color, curve, on_curve, Painter, Point, Rect, rect, Side};
 use crate::map::code::{kind_color, member_color};
 use crate::map::data::{Kind, Link};
+use crate::map::draft::Draft;
 use crate::map::world::World;
 use crate::view::layout::{Id, letters, Plan, Section, What, FONT, LINE, PAD, TOP};
 use crate::view::marks::{Badge, Found, Mark};
 
-use arrows::{levels, ranked, Chip, Drawn, On, Ranked};
+use arrows::{level, ranked, Chip, Drawn, On, Ranked};
 use boxes::{wrap, ASIDE, GROUND};
 use camera::Flight;
+use writing::Carets;
 
 const GRAY: f64 = 0.45; // how much is left of code that's switched off
 
 const FADE: f64 = 140.0; // milliseconds
 const ASIDE_TIME: f64 = 200.0; // to make room for a box you moved
+const BACK: f64 = 0.45; // so much less you see of the letters of something you don't look at
 const READABLE: f64 = 9.5; // pixels. Smaller code is worse than none: you try to read it anyway
 
 // what's drawn on top of what
@@ -63,8 +67,11 @@ pub struct View {
     pub char_width: f64,
     pub camera: Camera,
     pub selected: Option<Id>,
+    pub picked: Vec<Id>, // by hand, with Ctrl: only these stay clear. The last one is the selected one. Empty: you didn't pick, you only clicked
     pub target: Option<usize>, // the line we came for
     pub hover: Hit,
+    pub drafts: HashMap<usize, Draft>, // tiles that aren't saved like this yet
+    pub carets: Option<Carets>, // you're writing in one of them
     pub marks: Option<(usize, Option<usize>)>, // a tile or a member: every use of it is marked in the code
     pub uses: Vec<Vec<(usize, usize)>>, // how often each member is used, and how often it's changed
     pub found: HashMap<usize, Vec<(usize, usize, usize)>>, // tile -> where the words are that we search for
@@ -88,17 +95,17 @@ pub struct View {
     was: Option<(Vec<Rect>, f64)>, // where everything was before the last move, and when that was
     eased: f64, // how far they are on their way. 1: there
     lift: usize, // what you drag is above everything
-    around: Vec<Id>, // the box you point at, and those around it
     drawn: Vec<Drawn>, // the arrows on screen, to click on
     on: On, // what the arrows of now are drawn on
     ranks: Vec<Ranked>, // the arrows between folders, the most important one first
     inside: HashMap<Id, Vec<Ranked>>, // the same for the files in each folder
     chips: Vec<Chip>,
     pub fit: f64,
-    levels: Vec<(f64, f64)>, // of each folder: from which zoom you see what's in its files, and from which one you're deep inside
-    links: Option<(f64, f64)>, // the arrows between folders. How much of them is dots, and how much you see of them
+    levels: Vec<f64>, // of each folder: from which zoom you see what's in its files
+    links: Option<(f64, f64)>, // how much you see of the arrows between folders, and of those between files
     open: Vec<Option<f64>>, // box -> how open it is, once you've seen it
     seen: Vec<u64>,
+    aside: Vec<f64>, // box -> how far it stepped back, because you look at something else. 1: all the way
     told: HashSet<Id>, // the ones that already say what they're for
     frame: u64,
     last: f64,
@@ -115,9 +122,9 @@ impl View {
     pub fn new(char_width: f64) -> Self {
         Self {
             read: HashSet::new(), unread: HashSet::new(),
-            world: Rc::new(World::nothing()), plan: Rc::new(Plan::default()), w: 100.0, h: 100.0, char_width, camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 }, selected: None, target: None, hover: Hit::default(),
+            world: Rc::new(World::nothing()), plan: Rc::new(Plan::default()), w: 100.0, h: 100.0, char_width, camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 }, selected: None, picked: Vec::new(), target: None, hover: Hit::default(), drafts: HashMap::new(), carets: None,
             marks: None, uses: Vec::new(), found: HashMap::new(), lit: IndexMap::new(), spread: HashMap::new(), lines: Vec::new(), trail: Vec::new(), chosen_arrow: None, pairs: None, quiet: false, problems: Vec::new(), marked: HashMap::new(), badges: Vec::new(), signs: Vec::new(), about: None, below: 0.0,
-            moving: None, grab: None, was: None, eased: 1.0, lift: 0, around: Vec::new(), drawn: Vec::new(), on: On::All, ranks: Vec::new(), inside: HashMap::new(), chips: Vec::new(), fit: 1.0, levels: Vec::new(), links: None, open: Vec::new(), seen: Vec::new(), told: HashSet::new(), frame: 1, last: 0.0, flight: None,
+            moving: None, grab: None, was: None, eased: 1.0, lift: 0, drawn: Vec::new(), on: On::All, ranks: Vec::new(), inside: HashMap::new(), chips: Vec::new(), fit: 1.0, levels: Vec::new(), links: None, open: Vec::new(), seen: Vec::new(), aside: Vec::new(), told: HashSet::new(), frame: 1, last: 0.0, flight: None,
         }
     }
 
@@ -128,16 +135,17 @@ impl View {
         }
         self.open = vec![None; plan.boxes.len()];
         self.seen = vec![0; plan.boxes.len()];
+        self.aside = vec![0.0; plan.boxes.len()];
         (self.world, self.plan) = (world, plan);
         (self.hover, self.marks, self.selected, self.chosen_arrow, self.pairs) = (Hit::default(), None, None, None, None);
+        self.picked.clear();
         (self.moving, self.grab, self.was, self.eased) = (None, None, None, 1.0);
-        self.around.clear();
         // whoever shows another map places them again
         self.problems.clear(); self.marked.clear(); self.badges.clear(); self.signs.clear(); self.about = None;
         self.drawn.clear(); self.chips.clear(); self.lines.clear(); self.trail.clear(); self.lit.clear(); self.spread.clear(); self.found.clear(); self.told.clear();
         self.fit = self.fit_zoom();
         self.links = None;
-        self.levels = self.plan.folders.iter().map(|&f| levels(&self.plan, f)).collect();
+        self.levels = self.plan.folders.iter().map(|&f| level(&self.plan, f)).collect();
         let plan = &*self.plan;
         let folder = |name: &str| plan.folders.iter().copied().find(|&f| plan.boxes[f].name == name);
         self.ranks = ranked(plan, plan.arrows.iter().enumerate().filter_map(|(i, a)| Some((i, folder(&a.from)?, folder(&a.to)?, a.times))));
@@ -182,7 +190,7 @@ impl View {
         let mut at = plan.folders.iter().copied().find(|&f| inside(f)).or_else(|| plan.folders.iter().copied().find(label))?;
         while self.openness(at) > 0.5 && let Some(next) = plan.boxes[at].children.iter().copied().find(|&c| inside(c)) { at = next; }
         // the parts of a type always fill it, so they don't go anywhere without it
-        if plan.boxes[at].what == What::Block && let Some(up) = plan.boxes[at].parent && !plan.boxes[up].own { at = up; }
+        if plan.boxes[at].what == What::Block && let Some(up) = plan.boxes[at].parent { at = up; }
         Some(at)
     }
     // put next to others, it lines up with them
@@ -226,16 +234,41 @@ impl View {
     // 0: closed, only a name. 1: open, you see what's inside. In between only while it switches
     pub fn openness(&self, id: Id) -> f64 { self.open[id].unwrap_or_else(|| if self.roomy(id) { 1.0 } else { 0.0 }) }
 
+    // a member is a part of its box
+    pub fn whole(&self, id: Id) -> Id { self.plan.boxes[id].parent.filter(|_| self.plan.is_member(id)).unwrap_or(id) }
+    pub fn is_chosen(&self, id: Id) -> bool { self.selected == Some(id) || (!self.quiet && self.picked.contains(&id)) }
+
+    // What you look at: the others step back a bit. A question does that in its own way. Empty: nothing, or you can't see any of it from here
+    fn focus(&self) -> Vec<Id> {
+        if self.quiet { return Vec::new() }
+        let all = if self.picked.is_empty() { self.selected.map(|id| self.whole(id)).into_iter().collect() } else { self.picked.clone() };
+        let seen = |&id: &Id| { let r = self.rect(id); r.right() > 0.0 && r.bottom() > 0.0 && r.x < self.w && r.y < self.h };
+        if all.iter().any(seen) { all } else { Vec::new() }
+    }
+    // It has to do with what you look at: it's that, it's in there, or an arrow goes to it. Or you point at it.
+    // What you picked by hand is only that: the one you just let go of steps back, also while the mouse is still on it
+    fn stands_out(&self, id: Id, focus: &[Id], inside: bool) -> bool {
+        let b = &self.plan.boxes[id];
+        if inside || (self.picked.is_empty() && self.hover.at == Some(id)) { return true }
+        if b.what == What::Tile { self.lit.contains_key(&b.tile) } else { self.openness(id) < 0.5 && (self.spread.contains_key(&id) || focus.iter().any(|&f| self.plan.up(f).any(|up| up == id))) }
+    }
+    // how much is left of its letters
+    pub fn part(&self, id: Id) -> f64 { 1.0 - self.aside[id] * BACK }
+
     // one step of the switching, for every box you could see. true: not done yet
-    fn switching(&mut self, id: Id, now: f64) -> bool {
+    fn switching(&mut self, id: Id, now: f64, focus: &[Id], inside: bool) -> bool {
         let goal = if self.roomy(id) { 1.0 } else { 0.0 };
         let step = if self.seen[id] + 1 == self.frame { ((now - self.last) / FADE).clamp(0.0, 1.0) } else { 1.0 }; // just appeared: no fade
         let open = self.open[id].unwrap_or(goal);
         let open = if goal > open { (open + step).min(goal) } else { (open - step).max(goal) };
         self.open[id] = Some(open);
         self.seen[id] = self.frame;
-        let mut more = open != goal;
-        if open > 0.0 { let plan = self.plan.clone(); for &child in &plan.boxes[id].children { more |= self.switching(child, now); } }
+        let inside = inside || focus.contains(&id);
+        let back = if !focus.is_empty() && !self.stands_out(id, focus, inside) { 1.0 } else { 0.0 };
+        let aside = self.aside[id];
+        self.aside[id] = if back > aside { (aside + step).min(back) } else { (aside - step).max(back) };
+        let mut more = open != goal || self.aside[id] != back;
+        if open > 0.0 { let plan = self.plan.clone(); for &child in &plan.boxes[id].children { more |= self.switching(child, now, focus, inside); } }
         more
     }
 
@@ -257,8 +290,10 @@ impl View {
             let (b, tile) = (&plan.boxes[id], &self.world.map.tiles[plan.boxes[id].tile]);
             let (line, column) = ((((my - b.y) / b.k - TOP) / LINE).floor(), ((mx - b.x) / b.k - PAD) / self.char_width);
             if line >= 0.0 {
-                let line = line as usize;
-                if line < tile.code.len() { hit.problem = self.mistake_at(b.tile, line, column); }
+                let row = line as usize;
+                // you changed this one, so the map doesn't know what's in it
+                let line = self.drafts.get(&b.tile).map_or(Some(row), |d| d.rows.get(row).and_then(|r| r.known)).unwrap_or(usize::MAX);
+                if line < tile.code.len() { if !self.drafts.contains_key(&b.tile) { hit.problem = self.mistake_at(b.tile, line, column); } }
                 if column < 0.0 { hit.removed = tile.removed.iter().position(|r| r.0.min(tile.code.len() - 1) == line); }
                 hit.link = tile.links.iter().position(|l| l.line == line && column >= l.start as f64 && column < l.end as f64).filter(|&l| plan.tiles[tile.links[l].to].is_some());
             }
@@ -284,8 +319,8 @@ impl View {
             self.eased = ease(t);
             if t >= 1.0 { self.was = None; } else { more = true; }
         }
-        self.around = self.grab.or(self.hover.at).map_or(Vec::new(), |id| plan.up(id).collect());
-        for &folder in &plan.folders { more |= self.switching(folder, now); }
+        let focus = self.focus();
+        for &folder in &plan.folders { more |= self.switching(folder, now, &focus, false); }
         more |= self.fade_links(now);
         self.last = now;
         self.drawn.clear();
@@ -293,10 +328,17 @@ impl View {
         // From the back to the front: the dots, the arrows between folders, a folder, the arrows between its files, its files.
         // So an arrow never runs over something you're looking at
         self.on = On::Ground;
-        if self.lines.is_empty() { self.folder_arrows(p, 1.0); } else if !self.quiet { self.folder_arrows(p, 0.4); } // behind what you selected they're still there
+        if self.lines.is_empty() && self.picked.is_empty() { self.folder_arrows(p, 1.0); } else if !self.quiet { self.folder_arrows(p, 0.4); } // behind what you selected they're still there
         self.on = On::Folder;
         for &folder in &plan.folders { self.draw_box(p, folder, 1.0); }
-        if let Some((id, ..)) = self.moving {
+        if let Some((id, dx, dy)) = self.moving {
+            // in a file it goes between two others: a line says where
+            let b = &plan.boxes[id];
+            if let Some(slot) = plan.slot(id, (b.x + dx, b.y + dy)) {
+                let r = self.on_screen(slot.line.x, slot.line.y, slot.line.w, slot.line.h);
+                p.layer = COVER;
+                p.fill(rect(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), 1.5, ACCENT);
+            }
             self.lift = OVER;
             let r = self.rect(id);
             p.layer = BOXES + self.lift;

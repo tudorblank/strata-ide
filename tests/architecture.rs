@@ -5,19 +5,24 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const MAY_KNOW: [(&str, &[&str]); 19] = [
+const MAY_KNOW: [(&str, &[&str]); 22] = [
     // these know nobody
     ("places", &[]),
     ("diff", &[]),
     ("map", &[]),
     ("draw", &[]),
-    // a whole file, and which line is which piece of the map
-    ("text", &["map"]),
+    // writing in a text: cursors, undo, and what each key does
+    ("edit", &["diff"]),
+    // how a file looks, and which line is which piece of the map
+    ("text", &["diff", "map", "edit"]),
+    // the files you have open, and what's on the disk. The only one that writes code
+    ("opened", &["places", "map", "edit", "text"]),
     // where windows and tabs go
     ("dock", &["draw"]),
     // where a project comes from
     ("git", &["map"]),
     ("editor", &["places"]),
+    ("format", &["places"]),
     ("read", &["places", "diff", "map", "git"]),
     ("changes", &["places", "diff", "map", "git", "read"]),
     ("problems", &["places", "map"]),
@@ -26,10 +31,10 @@ const MAY_KNOW: [(&str, &[&str]); 19] = [
     ("view", &["map", "draw", "problems"]),
     ("ui", &["map", "draw", "view", "dock"]),
     ("yours", &["places", "map", "draw", "view", "ui", "dock"]),
-    ("side", &["map", "git", "draw", "problems", "view", "ui", "yours", "text", "dock"]),
+    ("side", &["places", "map", "git", "draw", "problems", "view", "ui", "yours", "edit", "text", "opened", "dock"]),
     // and the ones that connect it all
-    ("app", &["places", "map", "git", "editor", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "side", "dock"]),
-    ("check", &["places", "map", "git", "read", "changes", "problems", "reader", "draw", "view", "ui", "side", "text", "app", "dock"]),
+    ("app", &["places", "map", "git", "editor", "format", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "edit", "opened", "side", "dock"]),
+    ("check", &["places", "map", "git", "format", "read", "changes", "problems", "reader", "draw", "view", "ui", "side", "edit", "text", "opened", "app", "dock"]),
     ("main", &["app", "read", "check"]),
 ];
 

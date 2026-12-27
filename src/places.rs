@@ -77,6 +77,34 @@ pub fn keep_bytes(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&new, file)
 }
 
+// Writes a file of the project: your code. It's either the old one or the new one, never half of it, and it stays the same file: a link
+// stays a link, and who may read it stays too
+pub fn save_code(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let full = match file.canonicalize() { Ok(full) => full, Err(why) if why.kind() == std::io::ErrorKind::NotFound => file.to_path_buf(), Err(why) => return Err(why) };
+    let about = std::fs::metadata(&full).ok();
+    if about.as_ref().is_some_and(|a| a.permissions().readonly()) { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it may only be read")) }
+    if let Some(folder) = full.parent() { std::fs::create_dir_all(folder)?; }
+    let over = || { let mut to = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&full)?; to.write_all(bytes)?; to.sync_all() };
+    // two names for the same file? A new file would only get one of them
+    if about.as_ref().is_some_and(names_more) { return over() }
+    let new = full.with_file_name(format!(".{}.strata-{}", full.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let mut to = match std::fs::OpenOptions::new().write(true).create_new(true).open(&new) { Ok(to) => to, Err(why) if why.kind() == std::io::ErrorKind::PermissionDenied => return over(), Err(why) => return Err(why) };
+    let done = to.write_all(bytes).and_then(|()| match &about { Some(about) => to.set_permissions(about.permissions()), None => Ok(()) }).and_then(|()| to.sync_all());
+    let other = about.as_ref().is_some_and(|a| to.metadata().is_ok_and(|n| !same_owner(a, &n)));
+    drop(to);
+    let done = if done.is_ok() && !other { std::fs::rename(&new, &full) } else { done };
+    if done.is_err() || other { let _ = std::fs::remove_file(&new); }
+    if other { over() } else { done }
+}
+#[cfg(unix)]
+fn names_more(about: &std::fs::Metadata) -> bool { std::os::unix::fs::MetadataExt::nlink(about) > 1 }
+#[cfg(not(unix))]
+fn names_more(_: &std::fs::Metadata) -> bool { false }
+#[cfg(unix)]
+fn same_owner(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool { use std::os::unix::fs::MetadataExt; (a.uid(), a.gid()) == (b.uid(), b.gid()) }
+#[cfg(not(unix))]
+fn same_owner(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool { true }
+
 // src/shop/cart.rs. None: it's not in this folder
 pub fn within(root: &Path, path: &Path) -> Option<String> {
     let parts: Option<Vec<&str>> = path.strip_prefix(root).ok()?.iter().map(|part| part.to_str()).collect();
@@ -123,6 +151,11 @@ fn plain(address: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+// The same thing has other keys on other systems
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum System { Linux, Mac, Windows }
+pub const SYSTEM: System = if cfg!(target_os = "macos") { System::Mac } else if cfg!(windows) { System::Windows } else { System::Linux };
 
 // Where programs are. Started from a menu, a program often doesn't get what your terminal adds: cargo's own folder is one of those
 pub fn path() -> OsString {

@@ -43,6 +43,7 @@ pub enum News {
     Checking, // the compiler looks at it
     Checked(Box<Checked>),
     Explained(String, String), // an error, and the compiler's page about it
+    Formatted { path: String, was: String, now: Result<String, String> }, // rustfmt did this one
     Notes, // something is different in the project's `.strata`. That's not code, so nothing is read again
 }
 

@@ -8,11 +8,13 @@ use crate::app::{App, Held, Press, Wish};
 use crate::app::Button;
 use crate::app::desk::{Desk, BAR};
 use crate::app::window::frame;
+use crate::format;
 use crate::git;
 use crate::changes::looked::Looked;
 use crate::draw::fonts::{Font, Fonts};
 use crate::draw::gpu::Paper;
 use crate::draw::paint::Painter;
+use crate::edit::buffer::Buffer;
 use crate::map::data::Since;
 use crate::map::world::World;
 use crate::places::MAY;
@@ -30,13 +32,13 @@ use crate::view::question::{Ask, Mode};
 // Only with `--features check`: the whole app without a window. It reads what to do from the input, one thing on each line,
 // and can save pictures and everything it says. Two versions can be compared that way
 
-struct Test { desk: Desk, spare: App, painter: Painter, paper: Option<Paper>, w: f64, h: f64, scale: f64, now: f64, mouse: (f64, f64), held: Held, news: Receiver<(u64, News)>, tell: Sender<(u64, News)> }
+struct Test { desk: Desk, spare: App, painter: Painter, paper: Option<Paper>, w: f64, h: f64, scale: f64, now: f64, mouse: (f64, f64), held: Held, news: Receiver<(u64, News)>, tell: Sender<(u64, News)>, clip: String }
 
 pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
     let mut painter = Painter::new(Fonts::new()?);
     let wide = painter.wide(Font::Code, 13.0, "M");
     let (tell, news) = channel();
-    let mut t = Test { desk: Desk::new(wide, careful, false), spare: App::new(wide, None, None), painter, paper: None, w: 1600.0, h: 949.0, scale: 1.0, now: 0.0, mouse: (0.0, 0.0), held: Held::default(), news, tell };
+    let mut t = Test { desk: Desk::new(wide, careful, false), spare: App::new(wide, None, None), painter, paper: None, w: 1600.0, h: 949.0, scale: 1.0, now: 0.0, mouse: (0.0, 0.0), held: Held::default(), news, tell, clip: String::new() };
     for folder in folders { t.desk.open(folder); }
     t.paint();
     for line in std::io::stdin().lock().lines() {
@@ -57,17 +59,31 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             "size" => { (t.w, t.h, t.scale) = (n(0), n(1), if n(2) > 0.0 { n(2) } else { 1.0 }); t.settle(); }
             "shot" => { t.settle(); t.shot(rest)?; }
             "now" => { t.paint(); t.shot(rest)?; }
+            // your boxes from that file: `places FILE`. Give it a copy, it can write in it
+            "places" => { t.app().places_from(PathBuf::from(rest)); t.settle(); }
             "wait" => { t.now += n(0); t.paint(); }
             "move" => t.to(n(0), n(1)),
             "click" | "middle" => { let button = if what == "click" { Button::Left } else { Button::Middle }; t.to(n(0), n(1)); t.desk.pressed(n(0), n(1), button); t.desk.released(n(0), n(1)); t.settle(); }
+            // two clicks right after each other: on code, and you write there
+            "twice" => { t.to(n(0), n(1)); for _ in 0..2 { t.desk.pressed(n(0), n(1), Button::Left); t.desk.released(n(0), n(1)); t.now += 90.0; t.paint(); } t.settle(); }
             "drag" => { t.to(n(0), n(1)); t.desk.pressed(n(0), n(1), Button::Left); t.desk.moved(n(2), n(3)); t.desk.released(n(2), n(3)); t.paint(); }
             "drop" => { let id = t.app().view.plan.find(rest).ok_or(format!("no {rest}"))?; let start = Instant::now(); t.app().put_by(id, 40.0, 30.0); println!("moved in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0); t.settle(); }
             "hold" => { t.held = key(rest).1; t.desk.hold(t.held); t.paint(); }
             "down" => { t.to(n(0), n(1)); t.desk.pressed(n(0), n(1), Button::Left); t.paint(); }
             "up" => { t.desk.released(n(0), n(1)); t.settle(); }
-            "wheel" => { t.desk.wheel(n(0), n(1), 0.0, n(2), Held::default()); t.paint(); }
+            "wheel" => { t.desk.wheel(n(0), n(1), 0.0, n(2), t.held); t.paint(); }
             "key" => { let (key, held) = key(rest); t.desk.key(key, held); t.settle(); }
             "type" => { t.app().typed(rest); t.settle(); }
+            // one letter after the other, like you do. `write` for all of it at once
+            "keys" => { for c in rest.chars() { t.now += 40.0; t.app().typed(&c.to_string()); t.paint(); } t.settle(); }
+            // how long an Enter takes, with its picture
+            "enters" => { let mut all = Vec::new(); for _ in 0..n(0) as usize { t.now += 40.0; let start = Instant::now(); t.app().key(Press::Enter, Held::default()); let key = start.elapsed(); t.paint(); all.push((start.elapsed().as_secs_f64() * 1000.0, key.as_secs_f64() * 1000.0)); } all.sort_by(|a, b| a.0.total_cmp(&b.0)); println!("an Enter takes {:.1} ms ({:.1} without the map), the slowest {:.1}", all[all.len() / 2].0, all[all.len() / 2].1, all[all.len() - 1].0); t.settle(); }
+            // the file you're in, with its cursors, some lines around the first one. And whatever it says at the top
+            "cursor" => println!("{}", t.app().say_text(n(0) as usize)),
+            "top" => println!("{}", t.app().at_top()),
+            // at that line and column of the file you're in: click there
+            "spot" => { let (x, y) = t.app().spot(n(0) as usize, n(1) as usize).ok_or("no file here")?; t.to(x, y + BAR); t.desk.pressed(x, y + BAR, Button::Left); t.desk.released(x, y + BAR); t.settle(); }
+            "pull" => { let (a, b) = (t.app().spot(n(0) as usize, n(1) as usize).ok_or("no file here")?, t.app().spot(n(2) as usize, n(3) as usize).ok_or("no file here")?); t.to(a.0, a.1 + BAR); t.desk.pressed(a.0, a.1 + BAR, Button::Left); t.to((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 + BAR); t.to(b.0, b.1 + BAR); t.desk.released(b.0, b.1 + BAR); t.settle(); }
             "texts" => { let root = t.desk.tabs.last().map(|t| t.root.clone()).unwrap_or_default(); println!("{}", texts(&t.app().view.world, &root)?); }
             "fits" => { let (tests, wide) = (t.app().tests, t.app().view.char_width); println!("{}", fits(&t.app().view.world, tests, wide)?); }
             // its file as text. Doesn't wait until it's there, so `wait` and `now` can show it on its way
@@ -95,7 +111,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
                 t.to(x, y); t.desk.pressed(x, y, Button::Left); t.to(x + n(2) / 2.0, y + n(3) / 2.0); t.to(x + n(2), y + n(3)); t.desk.released(x + n(2), y + n(3)); t.settle();
             }
             // what's selected, and where the map is
-            "where" => { let v = &t.app().view; println!("{} at {:.1} {:.1}, zoom {:.4}", v.selected.map_or("nothing", |id| v.plan.key(id)), v.camera.x, v.camera.y, v.camera.zoom); }
+            "where" => { let v = &t.app().view; println!("{} at {:.1} {:.1}, zoom {:.4}", v.selected.map_or("nothing", |id| v.plan.key(id)), v.camera.x, v.camera.y, v.camera.zoom); if !v.picked.is_empty() { println!("  picked: {}", v.picked.iter().map(|&id| v.plan.key(id)).collect::<Vec<_>>().join(" + ")); } }
             "boxes" => { t.app().act(Act::Boxes(match rest { "share" => Sharing::Share, "follow" => Sharing::Follow, _ => Sharing::Stop })); t.settle(); println!("{}", t.app().at_top()); }
             "notes" => print!("{}", t.app().say_notes()),
             "quit" => { t.desk.quit(); t.settle(); println!("{}, {} tabs", if t.desk.close { "closes" } else { "asks first" }, t.desk.tabs.len()); t.desk.close = false; }
@@ -110,6 +126,16 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
                 if others.is_empty() { return Err("no project is open: `open FOLDER` first".into()) }
                 t.random(n(0) as usize, n(1) as u64, &others, &folders)?;
             }
+            // another program writes in the project that's open: `put FILE TEXT`, with \\n for a new line. Only in a copy
+            "put" => {
+                let root = t.desk.tabs.last().map(|t| t.root.clone()).ok_or("no project is open")?;
+                if !root.join(MAY).exists() { return Err("that's not a copy".into()) }
+                let (file, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                std::fs::write(root.join(file), text.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")).map_err(|e| e.to_string())?;
+            }
+            "raw" => println!("{:?}", std::fs::read_to_string(t.desk.tabs.last().map(|t| t.root.join(rest)).unwrap_or_default())),
+            // only writes: any key, in any file, and then it all goes back. `write TIMES SEED`, or `inside TIMES SEED` in boxes on the map
+            "write" | "inside" => println!("{}", t.write(n(0) as usize, n(1) as u64, what == "inside")?),
             // zooms all the way in and out again, and says how long a picture takes
             "speed" => {
                 t.app().key(Press::Escape, Held::default()); t.app().key(Press::Char('f'), Held::default()); t.settle();
@@ -148,7 +174,7 @@ fn key(words: &str) -> (Press, Held) {
     for word in words.split(' ') {
         match word {
             "ctrl" => held.ctrl = true, "shift" => held.shift = true, "alt" => held.alt = true,
-            "Escape" => key = Press::Escape, "F8" => key = Press::F8, "Enter" => key = Press::Enter, "Backspace" => key = Press::Backspace, "Left" => key = Press::Left, "Right" => key = Press::Right, "Up" => key = Press::Up, "Down" => key = Press::Down, "Home" => key = Press::Home, "Space" => key = Press::Char(' '), "Tab" => key = Press::Tab, "F5" => key = Press::F5,
+            "Escape" => key = Press::Escape, "F8" => key = Press::F8, "Enter" => key = Press::Enter, "Backspace" => key = Press::Backspace, "Left" => key = Press::Left, "Right" => key = Press::Right, "Up" => key = Press::Up, "Down" => key = Press::Down, "Home" => key = Press::Home, "End" => key = Press::End, "Delete" => key = Press::Delete, "PageUp" => key = Press::PageUp, "PageDown" => key = Press::PageDown, "Space" => key = Press::Char(' '), "Tab" => key = Press::Tab, "F5" => key = Press::F5, "F3" => key = Press::F3, "F12" => key = Press::F12,
             other => if let Some(c) = other.chars().next() { key = Press::Char(c); },
         }
     }
@@ -159,22 +185,24 @@ fn key(words: &str) -> (Press, Held) {
 fn fits(world: &World, tests: bool, wide: f64) -> Result<String, String> {
     let (map, mut memory) = (&world.map, Memory::default());
     let start = Instant::now();
-    let plan = Plan::new(map, wide, tests, &mut memory);
+    let plan = Plan::new(map, wide, tests, &mut memory, HashMap::new());
     let took = start.elapsed().as_secs_f64() * 1000.0;
     if let Some(wrong) = wrong(&plan, true) { return Err(wrong) }
     for (n, tile) in map.tiles.iter().enumerate() { if (tests || !tile.test) && plan.tiles[n].is_none() { return Err(format!("{} isn't on the map", map.full(n))) } }
     let all = plan.in_order();
     if all.iter().filter(|&&id| plan.is_tile(id)).count() != plan.tiles.iter().flatten().count() { return Err("something is on it twice".into()) }
-    let again = Plan::new(map, wide, tests, &mut memory);
+    let again = Plan::new(map, wide, tests, &mut memory, HashMap::new());
     let moved = all.iter().filter(|&&id| again.find(plan.key(id)).is_none_or(|a| { let (a, b) = (&again.boxes[a], &plan.boxes[plan.find(plan.key(id)).unwrap_or(id)]); (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() > 0.01 })).count();
-    // how much of the files has nothing on it, not even a color
-    let (mut files, mut full, mut consts, mut own) = (0.0, 0.0, 0, 0);
+    // how much of the files has nothing on it, not even a color. And how much of the code boxes is rows below the code
+    let (mut files, mut full, mut consts, mut own, mut high, mut below, mut folders, mut in_folders) = (0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0);
     for &id in &all {
         let b = &plan.boxes[id];
         if b.what == What::File { files += b.w * b.h; full += b.w * b.header + b.children.iter().map(|&c| plan.boxes[c].w * plan.boxes[c].h).sum::<f64>(); }
+        if b.what == What::Folder { folders += b.w * b.h; in_folders += b.children.iter().map(|&c| plan.boxes[c].w * plan.boxes[c].h).sum::<f64>(); }
+        if plan.is_tile(id) { let code = map.tiles[b.tile].code.len() as f64 * crate::view::layout::LINE + crate::view::layout::TOP * 2.0; high += b.h * b.w; below += (b.h - code * b.k) * b.w; }
         if plan.is_tile(id) && matches!(map.tiles[b.tile].kind, crate::map::data::Kind::Const | crate::map::data::Kind::Static) { consts += 1; if b.parent.and_then(|p| plan.boxes[p].parent).is_some_and(|p| plan.boxes[p].what == What::Type) { own += 1; } }
     }
-    Ok(format!("{} boxes, all in their place, {moved} moved the second time. {:.0}% of the files is empty. {own} of {consts} consts are with their type. {took:.0} ms", all.len(), 100.0 - full / files * 100.0))
+    Ok(format!("{} boxes, all in their place, {moved} moved the second time. {:.0}% of the files is empty, {:.0}% of the folders, and {:.0}% of the code boxes. {own} of {consts} consts are with their type. {took:.0} ms", all.len(), 100.0 - full / files * 100.0, 100.0 - in_folders / folders * 100.0, below / high * 100.0))
 }
 
 // every file as text: is it exactly what's on the disk, and does each line of a box know where it is?
@@ -183,11 +211,12 @@ fn texts(world: &World, root: &Path) -> Result<String, String> {
     let (mut lines, mut known, mut slowest) = (0, 0, (0.0, ""));
     for file in &map.files {
         let one = Instant::now();
-        let text = Text::new(world, &file.path).ok_or(format!("no text of {}", file.path))?;
+        let disk = std::fs::read_to_string(root.join(&file.path)).map_err(|e| e.to_string())?;
+        let buffer = Buffer::new(&disk);
+        if buffer.raw() != disk { return Err(format!("{} isn’t the same when it’s written", file.path)) }
+        let text = Text::new(world, &file.path, &buffer);
         let took = one.elapsed().as_secs_f64() * 1000.0;
         if took > slowest.0 { slowest = (took, &file.path); }
-        let disk = std::fs::read_to_string(root.join(&file.path)).map_err(|e| e.to_string())?;
-        if disk.lines().count().max(1) != text.len() { return Err(format!("{} has {} lines, not {}", file.path, disk.lines().count(), text.len())) }
         for (n, line) in disk.trim_start_matches('\u{feff}').lines().enumerate() {
             let (shift, parts) = text.parts(world, n);
             let mut shown = String::new();
@@ -195,6 +224,8 @@ fn texts(world: &World, root: &Path) -> Result<String, String> {
             // a tab goes to the next fourth column
             let mut whole = String::new();
             for c in line.chars() { if c == '\t' { loop { whole.push(' '); if whole.chars().count() % 4 == 0 { break } } } else { whole.push(c); } }
+            // a wide letter takes two places
+            let (shown, whole) = if line.chars().any(|c| !c.is_ascii()) { (shown.replace(' ', ""), whole.replace(' ', "")) } else { (shown, whole) };
             if shown.trim_end() != whole.trim_end() { return Err(format!("{}:{}\n{whole}\n{shown}", file.path, n + 1)) }
             lines += 1;
             if let Some(place) = text.piece(n) { known += 1; if text.line_of(world, place) != n { return Err(format!("{}:{} goes to line {}", file.path, n + 1, text.line_of(world, place) + 1)) } }
@@ -356,6 +387,9 @@ impl Test {
             match wish {
                 Wish::Past => { self.app().past(git::past(&root)); self.settle(); }
                 Wish::Explain(code) => { let text = compiler::explain(&root, &code); self.app().news(News::Explained(code, text)); self.settle(); }
+                Wish::Copy(text) => self.clip = text,
+                Wish::Paste => { let text = self.clip.clone(); self.app().pasted(&text); self.settle(); }
+                Wish::Format { path, text } => { let now = format::format(&root.join(&path), &text); self.app().news(News::Formatted { path, was: text, now }); self.settle(); }
                 _ => {}
             }
         }
@@ -454,6 +488,50 @@ impl Test {
     }
 
     // someone who presses anything. It may not stop, and the map may not end up out of view
+    fn write(&mut self, times: usize, seed: u64, inside: bool) -> Result<String, String> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |most: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 20) as usize % most.max(1) };
+        let root = self.desk.tabs.last().map(|t| t.root.clone()).unwrap_or_default();
+        let mut paths: Vec<String> = self.app().view.world.map.files.iter().map(|f| f.path.clone()).collect();
+        // the biggest one, and some others
+        paths.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(root.join(p)).map_or(0, |m| m.len())));
+        for n in 1..paths.len() { let other = n + next(paths.len() - n); paths.swap(n, other); }
+        paths.truncate(6);
+        let (mut slowest, mut all, mut many) = ((0.0f64, String::new()), 0.0, 0);
+        for path in &paths {
+            let tiles: Vec<usize> = { let map = self.app().view.world.map.clone(); (0..map.tiles.len()).filter(|&t| map.files[map.tiles[t].file].path == *path && self.app().view.plan.tiles[t].is_some()).collect() };
+            if inside && tiles.is_empty() { continue }
+            if !inside { self.app().open_file(path, Some(next(3000)), false); }
+            self.settle();
+            for step in 0..times {
+                if inside && (self.app().pen().is_none() || next(60) == 0) {
+                    let app = self.app();
+                    if let Some(id) = app.view.plan.tiles[tiles[next(tiles.len())]] { app.write_here(id, Some((next(40) as f64, next(60) as f64))); }
+                    if next(2) == 0 { self.settle(); }
+                }
+                let held = Held { ctrl: next(3) == 0, shift: next(3) == 0, alt: next(5) == 0 };
+                let keys = [Press::Left, Press::Right, Press::Up, Press::Down, Press::Home, Press::End, Press::Enter, Press::Enter, Press::Backspace, Press::Backspace, Press::Delete, Press::Tab, Press::Tab, Press::PageDown, Press::PageUp, Press::Char('d'), Press::Char('l'), Press::Char('/'), Press::Char(']'), Press::Char('['), Press::Char('z'), Press::Char('z'), Press::Char('y'), Press::Char('c'), Press::Char('x'), Press::Char('v'), Press::Char('k'), Press::Char('a')];
+                let words = ["a", "b", "{", "\"", "/", "/*", "*/", "ă🦀", "漢", "(", "}", ")", "'", " ", "let x = 1;", "12", "é"];
+                let start = Instant::now();
+                let did = match next(5) {
+                    0..=2 => { let w = words[next(words.len())]; self.app().typed(w); format!("typed {w}") }
+                    3 if next(6) == 0 => { let (a, b) = (next(1200) as f64, 120.0 + next(800) as f64); self.desk.pressed(a, b, Button::Left); self.desk.moved(a + 90.0, b + 40.0); self.desk.released(a + 90.0, b + 40.0); "mouse".into() }
+                    _ => { let key = keys[next(keys.len())]; self.desk.key(key, held); format!("{key:?} {held:?}") }
+                };
+                self.now += [30.0, 30.0, 30.0, 2000.0][next(4)];
+                self.paint();
+                let took = start.elapsed().as_secs_f64() * 1000.0;
+                (all, many) = (all + took, many + 1);
+                if took > slowest.0 { slowest = (took, format!("{did} in {path}")); }
+                for (_, _, wish) in self.desk.wishes() { match wish { Wish::Copy(text) => self.clip = text, Wish::Paste => { let text = self.clip.clone(); if text.len() < 20_000 { self.app().pasted(&text); } } _ => {} } }
+                if step % 16 == 0 || step + 1 == times { if let Some(why) = self.app().strange_text().or_else(|| wrong(&self.app().view.plan, true)) { return Err(format!("step {step}, {did}: {why}")) } }
+                if !inside && self.app().pen().is_none() { self.app().open_file(path, None, false); }
+            }
+            if inside && self.app().pen().is_none() && let Some(id) = self.app().view.plan.tiles[tiles[0]] { self.app().write_here(id, None); }
+            self.app().all_back(path, &std::fs::read(root.join(path)).map_err(|e| e.to_string())?)?;
+        }
+        Ok(format!("{many} keys in {} files, and undone they are all exactly as on the disk. {:.1} ms for one with its picture, the slowest {:.1} ms ({})", paths.len(), all / many as f64, slowest.0, slowest.1))
+    }
     fn random(&mut self, times: usize, seed: u64, others: &[World], folders: &[PathBuf]) -> Result<(), String> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move |most: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 20) as usize % most.max(1) };
@@ -462,12 +540,12 @@ impl Test {
         let mut last = None;
         for i in 0..times {
             let (x, y) = (next(self.w as usize) as f64, next(self.h as usize) as f64);
-            let did = next(26);
+            let did = next(28);
             let button = [Button::Left, Button::Left, Button::Left, Button::Middle, Button::Right][next(5)];
             match did {
-                0..=3 => { self.desk.pressed(x, y, button); self.desk.released(x, y); }
+                0..=3 => { self.desk.hold(Held { ctrl: next(3) == 0, ..Held::default() }); self.desk.pressed(x, y, button); self.desk.released(x, y); self.desk.hold(Held::default()); }
                 4 | 5 => { self.desk.pressed(x, y, Button::Left); let (a, b) = (next(1600) as f64, next(900) as f64); self.desk.moved(a, b); self.desk.released(a, b); }
-                6..=8 => { let by = next(480) as f64 - 260.0; self.desk.wheel(x, y, 0.0, by, Held::default()); }
+                6..=8 => { let by = next(480) as f64 - 260.0; let held = Held { ctrl: next(3) == 0, shift: next(5) == 0, ..Held::default() }; self.desk.wheel(x, y, 0.0, by, held); }
                 9 => { self.desk.moved(x, y); self.now += 500.0; }
                 10 => { let words = ["new", "fn ", "ă", "self", "Error", ""]; self.app().typed(words[next(words.len())]); }
                 11 => { let sizes = [(1600.0, 913.0), (640.0, 400.0), (2560.0, 1400.0), (1501.0, 700.0), (1.0, 1.0)]; (self.w, self.h) = sizes[next(sizes.len())]; self.scale = [1.0, 1.25, 2.0][next(3)]; }
@@ -506,9 +584,20 @@ impl Test {
                 23 => {
                     let boxes = self.app().view.plan.in_order();
                     if let Some(&id) = boxes.get(next(boxes.len())) && next(3) > 0 { self.app().act(Act::Text(id)); }
-                    let mine: Vec<_> = self.app().zones.all.iter().filter(|z| matches!(z.act, Act::Line(..) | Act::Show(_) | Act::Off(_) | Act::Grow(_) | Act::Split(_) | Act::Edge(..))).map(|z| z.place).collect();
+                    let mine: Vec<_> = self.app().zones.all.iter().filter(|z| matches!(z.act, Act::Write(_) | Act::Stop | Act::Widen | Act::Stays(..) | Act::Seek(_) | Act::Show(_) | Act::Off(_) | Act::Grow(_) | Act::Split(_) | Act::Edge(..))).map(|z| z.place).collect();
                     if let Some(one) = mine.get(next(mine.len())) { let y = one.y + one.h / 2.0 + BAR; self.desk.pressed(one.x + 2.0, y, Button::Left); self.desk.moved(x, y); let to = if next(3) > 0 { (one.x + 2.0, y) } else { (x, y) }; if next(4) == 0 { self.paint(); } self.desk.moved(to.0, to.1); if next(8) > 0 { self.desk.released(to.0, to.1); } }
                 }
+                // write in whatever file is there
+                24 => for _ in 0..1 + next(12) {
+                    let held = Held { ctrl: next(2) == 0, shift: next(2) == 0, alt: next(3) == 0 };
+                    let keys = [Press::Left, Press::Right, Press::Up, Press::Down, Press::Home, Press::End, Press::Enter, Press::Backspace, Press::Delete, Press::Tab, Press::PageDown, Press::F3, Press::F12, Press::Char('d'), Press::Char('l'), Press::Char('/'), Press::Char(']'), Press::Char('['), Press::Char('z'), Press::Char('y'), Press::Char('f'), Press::Char('h'), Press::Char('g'), Press::Char('a'), Press::Char('c'), Press::Char('x'), Press::Char('v'), Press::Char('s'), Press::Char('k')];
+                    let words = ["a", "{", "\"", "/*", "ă🦀", "漢", "(", "}", "let x = 1;", "12"];
+                    match next(3) { 0 => self.app().typed(words[next(words.len())]), 1 => self.app().pasted("one\n\ttwo\r\n"), _ => self.desk.key(keys[next(keys.len())], held) }
+                    if next(3) == 0 { self.paint(); }
+                },
+                // write in a box on the map, or click twice somewhere
+                26 => { let (view, some) = (&self.app().view, next(9999)); let tiles: Vec<_> = view.plan.tiles.iter().flatten().copied().collect(); if let Some(&id) = tiles.get(some % tiles.len().max(1)) { self.app().write_here(id, Some((next(20) as f64, next(50) as f64))); } }
+                27 => for _ in 0..2 { self.desk.pressed(x, y, Button::Left); self.desk.released(x, y); self.now += 80.0; if next(2) == 0 { self.paint(); } },
                 14 => { let keys = [Press::Tab, Press::Char('t'), Press::Char('w'), Press::Char('1'), Press::Char('3'), Press::PageUp, Press::Char('\\')]; self.desk.key(keys[next(keys.len())], Held { ctrl: true, shift: next(2) == 0, alt: false }); }
                 _ => {
                     let keys = [Press::F8, Press::F8, Press::Char('f'), Press::Char('t'), Press::Char('p'), Press::Char('u'), Press::Char('d'), Press::Char('w'), Press::Char('/'), Press::Escape, Press::Enter, Press::Backspace, Press::Up, Press::Down, Press::Left, Press::Right, Press::Char(' '), Press::PageDown, Press::Char('c'), Press::Char('c'), Press::Char('r'), Press::Char(' '), Press::F5];
@@ -533,6 +622,7 @@ impl Test {
             let Some(app) = self.desk.app().filter(|a| a.ready) else { alone += 1; continue };
             let (view, c) = (&app.view, app.view.camera);
             (own, notes) = (own.max(view.plan.boxes.iter().filter(|b| b.own).count()), notes.max(app.notes()));
+            if let Some(why) = app.strange_text() { return Err(format!("step {i} ({did}): {why}")) }
             if let Some(why) = app.strange_windows() { return Err(format!("step {i} ({did}): {why}")) }
             if let Some(note) = app.strange_note() { return Err(format!("step {i}: a strange note, {note}")) }
             if let Some(wrong) = wrong(&view.plan, false) { return Err(format!("step {i}: {wrong}")) }

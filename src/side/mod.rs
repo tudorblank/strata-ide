@@ -3,6 +3,8 @@
 pub mod block_view;
 pub mod doc;
 pub mod file_view;
+pub mod find_bar;
+pub mod in_box;
 pub mod panel;
 pub mod small;
 pub mod strip;

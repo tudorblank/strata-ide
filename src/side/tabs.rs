@@ -9,7 +9,7 @@ use crate::ui::{Act, Point, Zones};
 
 const BACK: Color = color(0x181818);
 
-pub fn draw(p: &mut Painter, zones: &mut Zones, dock: &Dock, place: &Place, name: &dyn Fn(Pane) -> (String, String)) {
+pub fn draw(p: &mut Painter, zones: &mut Zones, dock: &Dock, place: &Place, name: &dyn Fn(Pane) -> (String, String), unsaved: &dyn Fn(Pane) -> bool) {
     let bar = dock.bar(place.frame);
     if bar.h < 1.0 { return }
     let (middle, used) = (bar.bottom() - crate::dock::BAR / 2.0, dock.many() && dock.focused().id == place.id);
@@ -30,7 +30,8 @@ pub fn draw(p: &mut Painter, zones: &mut Zones, dock: &Dock, place: &Place, name
             let words = p.cut(Font::Ui, 13.0, r.w - if closes { 40.0 } else { 22.0 }, &words);
             p.text(r.x + 12.0, middle, Font::Ui, 13.0, if front { BRIGHT } else { DIM }, &words);
             if over { p.fill(close, 4.0, HOVER); }
-            if closes && (front || hot || over) { p.squeezed(close.x + 10.0, middle, Side::Middle, Font::Ui, 14.0, 20.0, if over { BRIGHT } else { DIM }, "×"); }
+            if unsaved(pane) && !over { p.dot(if closes { close.x + 10.0 } else { r.right() - 8.0 }, middle, 4.0, BRIGHT); }
+            else if closes && (front || hot || over) { p.squeezed(close.x + 10.0, middle, Side::Middle, Font::Ui, 14.0, 20.0, if over { BRIGHT } else { DIM }, "×"); }
         }
         let mut x = bar.right() - 6.0;
         let mut tool = |p: &mut Painter, act: Act, tip: &str| {

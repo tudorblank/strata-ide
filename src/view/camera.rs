@@ -34,6 +34,13 @@ impl View {
         self.keep(factor > 1.0);
     }
 
+    // so many pixels further, at the same zoom
+    pub fn scroll(&mut self, dx: f64, dy: f64) {
+        let c = &mut self.camera;
+        (c.x, c.y) = (c.x + dx / c.zoom, c.y + dy / c.zoom);
+        self.keep(false);
+    }
+
     // never lost: the middle of the screen stays on the map, and zooming in never ends between two boxes
     pub fn keep(&mut self, zoomed: bool) {
         let plan = self.plan.clone();

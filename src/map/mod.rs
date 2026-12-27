@@ -2,6 +2,7 @@
 
 pub mod code;
 pub mod data;
+pub mod draft;
 pub mod graph;
 pub mod intro;
 pub mod world;

@@ -6,6 +6,7 @@ use swash::shape::ShapeContext;
 use swash::text::{Codepoint, Script};
 use swash::{CacheKey, FontRef};
 use swash::zeno::{Format, Vector};
+use unicode_width::UnicodeWidthChar;
 
 // the fonts of this computer, and the sheet with every letter we've drawn so far
 
@@ -110,6 +111,8 @@ impl Fonts {
                 let fits = self.all.with_face_data(id, |data, index| FontRef::from_index(data, index as usize).is_some_and(|f| f.charmap().map(c) != 0)).unwrap_or(false);
                 if !fits { continue }
                 let Some(face) = self.open(id, 400) else { continue };
+                // a font with only little pictures, like for 🦀: we can't draw those, and then you'd see nothing at all
+                if c.width().is_some_and(|w| w > 0) && !self.scaler.builder(face.font()).size(16.0).build().scale_outline(face.font().charmap().map(c)).is_some_and(|o| !o.is_empty()) { continue }
                 self.faces.push(face);
                 self.opened.insert(id, self.faces.len() - 1);
                 found = Some(self.faces.len() - 1);
@@ -135,9 +138,17 @@ impl Fonts {
             let script = run.chars().map(|c| c.script()).find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown)).unwrap_or(Script::Latin);
             let mut shaper = self.shaper.builder(face.font()).script(script).size(1.0).variations(face.weights()).build();
             shaper.add_str(&run);
-            shaper.shape_with(|cluster| for g in cluster.glyphs {
-                out.letters.push(Letter { face: number, id: g.id, x: out.wide + g.x, y: g.y });
-                out.wide += g.advance;
+            // In code every letter is one column wide, or two. One from another font can be anything, so it's put in the middle of its columns
+            let column = (font as usize >= Font::Code as usize).then(|| { let own = self.faces[font as usize].font(); own.glyph_metrics(&[]).scale(1.0).advance_width(own.charmap().map('0')) });
+            shaper.shape_with(|cluster| {
+                let long = cluster.advance();
+                let place = match column { Some(one) => run.get(cluster.source.to_range()).map_or(0, |c| c.chars().filter_map(UnicodeWidthChar::width).sum::<usize>()) as f32 * one, None => long };
+                let mut x = out.wide + (place - long) / 2.0;
+                for g in cluster.glyphs {
+                    out.letters.push(Letter { face: number, id: g.id, x: x + g.x, y: g.y });
+                    x += g.advance;
+                }
+                out.wide += place;
             });
         }
         let out = Rc::new(out);

@@ -18,6 +18,7 @@ use crate::draw::fonts::{Font, Fonts};
 use crate::draw::gpu::Screen;
 use crate::draw::paint::Painter;
 use crate::editor;
+use crate::format;
 use crate::places;
 use crate::problems::compiler;
 use crate::reader::{self, News};
@@ -95,7 +96,8 @@ impl Shell {
                 Wish::Copy(text) => if let Some(clipboard) = self.clipboard() { let _ = clipboard.set_text(text); },
                 Wish::Explain(code) => { let news = self.news.clone(); thread::spawn(move || { let text = compiler::explain(&root, &code); let _ = news.send_event(Event::Of(id, News::Explained(code, text))); }); }
                 Wish::Past => { let news = self.news.clone(); thread::spawn(move || { let _ = news.send_event(Event::Of(id, News::Past(git::past(&root)))); }); }
-                Wish::Paste => if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) && let Some(app) = self.desk.app() { app.typed(&text); },
+                Wish::Paste => if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) && let Some(app) = self.desk.app() { app.pasted(&text); },
+                Wish::Format { path, text } => { let news = self.news.clone(); thread::spawn(move || { let now = format::format(&root.join(&path), &text); let _ = news.send_event(Event::Of(id, News::Formatted { path, was: text, now })); }); }
                 Wish::Whole => self.whole(),
                 Wish::Again | Wish::Since(_) | Wish::Looked(_) | Wish::Story { .. } => {} // the desk did those
             }
@@ -138,7 +140,7 @@ impl Shell {
             Key::Named(name) => match name {
                 NamedKey::Escape => Press::Escape, NamedKey::Enter => Press::Enter, NamedKey::Backspace => Press::Backspace, NamedKey::Delete => Press::Delete,
                 NamedKey::ArrowLeft => Press::Left, NamedKey::ArrowRight => Press::Right, NamedKey::ArrowUp => Press::Up, NamedKey::ArrowDown => Press::Down,
-                NamedKey::Home => Press::Home, NamedKey::End => Press::End, NamedKey::PageUp => Press::PageUp, NamedKey::PageDown => Press::PageDown, NamedKey::F8 => Press::F8, NamedKey::F11 => Press::F11, NamedKey::F5 => Press::F5, NamedKey::Tab => Press::Tab, NamedKey::Space => Press::Char(' '),
+                NamedKey::Home => Press::Home, NamedKey::End => Press::End, NamedKey::PageUp => Press::PageUp, NamedKey::PageDown => Press::PageDown, NamedKey::F8 => Press::F8, NamedKey::F3 => Press::F3, NamedKey::F12 => Press::F12, NamedKey::F11 => Press::F11, NamedKey::F5 => Press::F5, NamedKey::Tab => Press::Tab, NamedKey::Space => Press::Char(' '),
                 _ => return,
             },
             Key::Character(c) => match c.chars().next() { Some(c) => Press::Char(c.to_lowercase().next().unwrap_or(c)), None => return },
@@ -214,7 +216,8 @@ impl ApplicationHandler<Event> for Shell {
             }
             WindowEvent::PinchGesture { delta, .. } => if let Some(app) = self.desk.app() { app.pinch(delta); },
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(&event.logical_key, event.text.as_deref()),
-            WindowEvent::Ime(Ime::Commit(text)) => if let Some(app) = self.desk.app() { app.typed(&text); },
+            WindowEvent::Ime(Ime::Preedit(text, _)) => if let Some(app) = self.desk.app() { app.typed_half(&text); },
+            WindowEvent::Ime(Ime::Commit(text)) => if let Some(app) = self.desk.app() { app.typed_half(""); app.typed(&text); },
             WindowEvent::DroppedFile(path) => self.desk.open(if path.is_dir() { &path } else { path.parent().unwrap_or(&path) }),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(_) | WindowEvent::Occluded(_) => {}
             _ => return,

@@ -29,7 +29,11 @@ pub enum Act {
     WayFrom(Id),
     Pin(usize),
     Text(Id), // the file it's in, in the File View
-    Line(u64, usize), // you clicked this line of that file
+    Write(u64), // you clicked in the text of that file
+    Seek(Seek), // in the bar that finds words in a file
+    Stop, // writing in a box on the map
+    Widen, // from there to its whole file
+    Stays(u64, bool), // two people changed the same lines of it: yours stays, or theirs
     Show(Pane), // a tab. Or drag it
     Off(Pane), // close it
     Grow(u64), // only this place, or the others too again
@@ -90,6 +94,10 @@ pub enum Leaf { #[default] Here, Overview, Folders, Problems, Changes, Notes, He
 // where your boxes are, for others
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sharing { Share, Follow, Stop }
+
+// finding words in the file you're in
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Seek { Next(bool), Replace, All, Case, Whole, Field(bool), More, Close }
 
 // what can be scrolled
 #[derive(Clone, Copy, PartialEq, Debug)]
