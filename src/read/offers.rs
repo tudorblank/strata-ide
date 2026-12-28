@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use crate::map::meaning::{shorter, Meaning};
 use crate::offers::{Edit, Kind, Offer, Question};
 use crate::read::rust_analyzer::RustAnalyzer;
 
@@ -13,12 +14,25 @@ pub fn ask(it: &mut RustAnalyzer, question: &Question) -> Result<Vec<Offer>, Str
 }
 
 // You took one. What else has to change for it? That's a `use`, or something in front of it
-pub fn more(it: &mut RustAnalyzer, question: &Question, mut item: Value) -> Result<Vec<Edit>, String> {
+pub fn more(it: &mut RustAnalyzer, question: &Question, item: Value) -> Result<Vec<Edit>, String> {
+    let known = edits(&item);
+    Ok(edits(&whole(it, question, item)?).into_iter().filter(|e| !known.contains(e)).collect())
+}
+// what its documentation says
+pub fn docs(it: &mut RustAnalyzer, question: &Question, item: Value) -> Result<Option<Meaning>, String> {
+    let said = whole(it, question, item)?;
+    Ok(said["documentation"]["value"].as_str().or(said["documentation"].as_str()).and_then(Meaning::docs))
+}
+// What this name is. It's the name at that place, so it doesn't matter where in it
+pub fn meaning(it: &mut RustAnalyzer, question: &Question) -> Result<Option<Meaning>, String> {
+    let said = it.ask("textDocument/hover", vec![it.about(&question.path, Some((question.line, question.byte)))])?;
+    Ok(said.first().and_then(|s| s["contents"]["value"].as_str()).and_then(Meaning::of))
+}
+
+fn whole(it: &mut RustAnalyzer, question: &Question, mut item: Value) -> Result<Value, String> {
     // the text is the same as when we asked, but it can have seen others since then
     if let (Some(version), Some(data)) = (it.version(&question.path), item["data"].as_object_mut()) { data.insert("version".into(), json!(version)); }
-    let known = edits(&item);
-    let said = it.ask("completionItem/resolve", vec![item])?;
-    Ok(said.first().map(edits).unwrap_or_default().into_iter().filter(|e| !known.contains(e)).collect())
+    Ok(it.ask("completionItem/resolve", vec![item])?.pop().unwrap_or_default())
 }
 
 fn text(of: &Value) -> String { of.as_str().unwrap_or_default().to_string() }
@@ -44,8 +58,7 @@ fn offer(item: &Value, question: &Question) -> Option<Offer> {
     if about.contains('$') { about = without_stops(&about); }
     if about.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('<')) { about.clear(); } // a type's type is only its name again
     if about.starts_with("macro") { about.clear(); } // its ! says so already
-    // who looks after its memory and its hashes is always the same, and only makes it longer
-    for more in [", Global>", ", RandomState>"] { about = about.replace(more, ">"); }
+    about = shorter(&about);
     let mut tail = tail.replace("(..)", "(…)");
     if let Some((needs, gives)) = signature(&about, name) { (tail, about) = (needs, gives); }
     let from = item["labelDetails"]["detail"].as_str().and_then(|d| d.trim().strip_prefix("(use ")?.strip_suffix(')')).map(String::from);

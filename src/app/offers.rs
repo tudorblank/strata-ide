@@ -2,9 +2,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::*;
+use crate::map::meaning::Meaning;
 use crate::edit::{buffer::{is_word, Buffer}, code, merge, pen::unit};
 use crate::offers::{fill, Edit, Offer, Question};
-use crate::side::offers::List;
+use crate::side::{meaning::beside, offers::List};
 
 // Suggestions while you type: when they come, when they go, and what happens when you take one. What fits comes from rust-analyzer,
 // a moment later and on another thread. So every answer is about a text that can be different by now
@@ -23,7 +24,13 @@ impl Spot {
     }
 }
 
-struct Open { list: List, spot: Spot, typed: String, about: Arc<Question> }
+struct Open { list: List, spot: Spot, typed: String, about: Arc<Question>, page: Page }
+
+// What's written about the chosen one. You type? Then it's away: it only comes when you stop, or when you choose with the arrows
+#[derive(Default)]
+struct Page { name: Option<String>, due: Option<f64>, says: Option<Meaning> }
+const STOPPED: f64 = 600.0; // milliseconds
+const CHOSE: f64 = 150.0;
 
 #[derive(Default)]
 pub(super) struct Offers {
@@ -34,7 +41,10 @@ pub(super) struct Offers {
 }
 
 // the list you see
-impl Offers { pub(super) fn list(&mut self) -> Option<&mut List> { self.open.as_mut().map(|o| &mut o.list).filter(|l| !l.empty()) } }
+impl Offers {
+    pub(super) fn list(&mut self) -> Option<&mut List> { self.open.as_mut().map(|o| &mut o.list).filter(|l| !l.empty()) }
+    pub(super) fn due(&self) -> Option<f64> { self.open.as_ref()?.page.due }
+}
 
 impl App {
     // where you type now. None: you don't, or something is selected
@@ -73,11 +83,17 @@ impl App {
         let Some((text, on)) = self.files.cursors(spot.file) else { return };
         let (path, at) = (self.files.path(spot.file).to_string(), on.main().to);
         let byte = at - text.start(spot.line);
-        let texts = self.files.opened.all().filter(|f| f.dirty() || f.path == path).map(|f| (f.path.clone(), f.doc.text.all().to_string())).collect();
+        let texts = self.texts_with(&path);
         self.offers.number += 1;
         self.wishes.push(Wish::Offers(Arc::new(Question { number: self.offers.number, path, line: spot.line, byte, texts, wanted })));
         self.offers.waits = Some(spot);
         self.step_offers();
+    }
+    // this file, and everything that isn't saved
+    pub(super) fn texts_with(&self, path: &str) -> Vec<(String, String)> {
+        let mut texts: Vec<(String, String)> = self.files.opened.all().filter(|f| f.dirty() || f.path == path).map(|f| (f.path.clone(), f.doc.text.all().to_string())).collect();
+        if !texts.iter().any(|t| t.0 == path) && let Some(text) = self.view.world.texts.get(path) { texts.push((path.into(), text.clone())); }
+        texts
     }
     // The answer. You can be somewhere else by now, or a few letters further
     pub(super) fn offered(&mut self, about: Arc<Question>, all: Vec<Offer>) {
@@ -90,7 +106,8 @@ impl App {
         let before = self.offers.open.take().filter(|o| o.spot == spot);
         let list = List::new(all, &spot.before, &typed, before.as_ref().map(|o| &o.list));
         if list.empty() { if last && about.wanted { self.say_short("Nothing fits here"); } return }
-        self.offers.open = Some(Open { list, spot, typed, about });
+        let page = before.filter(|o| o.typed == typed).map(|o| o.page).unwrap_or_default();
+        self.offers.open = Some(Open { list, spot, typed, about, page });
         // the only one, and it's there already
         if !last { return }
         if let Some(open) = &self.offers.open && open.list.many() == 1 && !about_to_change(open) { self.offers.open = None; }
@@ -102,9 +119,21 @@ impl App {
         if self.offers.waits.as_ref().is_some_and(|w| *w != spot) { self.offers.waits = None; }
         match &mut self.offers.open {
             Some(open) if open.spot != spot => self.offers.open = None,
-            Some(open) if open.typed != typed => { open.list.narrow(&spot.before, &typed); open.typed = typed; }
+            Some(open) if open.typed != typed => { open.list.narrow(&spot.before, &typed); (open.typed, open.page) = (typed, Page::default()); }
             _ => {}
         }
+        self.step_page();
+    }
+    fn step_page(&mut self) {
+        let Some(open) = &mut self.offers.open else { return };
+        let Some(offer) = open.list.chosen().filter(|o| !o.rest.is_null()) else { open.page = Page::default(); return };
+        let name = [offer.name.as_str(), &offer.about, offer.from.as_deref().unwrap_or_default()].join(" ");
+        // you go through them, and you're reading: the next one comes at once
+        if open.page.name.as_ref() != Some(&name) { open.page = Page { due: Some(self.now + if !open.list.moved() { STOPPED } else if open.page.says.is_some() { 0.0 } else { CHOSE }), name: Some(name.clone()), says: None }; }
+        if open.page.due.take_if(|d| self.now >= *d).is_some() { self.wishes.push(Wish::Docs(open.about.clone(), name, offer.rest.clone())); }
+    }
+    pub(super) fn offer_says(&mut self, name: &str, says: Option<Meaning>) {
+        if let Some(open) = &mut self.offers.open && open.page.name.as_deref() == Some(name) { open.page.says = says; }
     }
 
     pub(super) fn draw_offers(&mut self, p: &mut Painter, zones: &mut Zones) {
@@ -116,6 +145,7 @@ impl App {
         if open.list.empty() || !seen { return open.list.hide() }
         let typed = crate::edit::buffer::columns(&open.typed) as f64 * letter;
         open.list.draw(p, zones, caret, typed, room);
+        if let Some(says) = &open.page.says { beside(p, zones, says, open.list.place(), room); }
     }
 
     // --- when you take one

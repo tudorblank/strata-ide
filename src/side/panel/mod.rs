@@ -39,7 +39,7 @@ const LINUX: bool = matches!(SYSTEM, System::Linux);
 const COPIES: &str = if LINUX { "Ctrl Shift Alt ↑ ↓" } else { "Shift Alt ↑ ↓" };
 const BESIDE: &str = if LINUX { "Shift Alt ↑ ↓" } else { "Ctrl Alt ↑ ↓" };
 const KEYS: [(&str, Keys); 7] = [
-    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Ctrl Click", "select one more, or one less"), ("Click a file again", "open it"), ("Rest on a name", "peek at its code"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
+    ("Looking around", &[("Wheel", "zoom"), ("Drag", "move the map"), ("Click", "select it"), ("Click it again", "go there"), ("Ctrl Click", "select one more, or one less"), ("Click a file again", "open it"), ("Rest on a name", "its code, or what it is"), ("Click an arrow", "the lines behind it"), ("/", "search"), ("F", "the whole map"), ("T", "the tests too"), ("Esc", "let go"), ("Backspace", "back"), ("Shift Backspace", "forward")]),
     ("About what you selected", &[("Enter", "open its file"), ("U", "what leads here"), ("D", "what it sets off"), ("W", "a way to something"), ("P", "keep it in the Block View"), ("E", "open in your editor"), ("C", "read your change"), ("R", "I’ve read this one"), ("F8", "the next problem"), ("Shift F8", "the one before")]),
     ("Write", &[("Double click code", "write in it, on the map"), ("Wheel, writing", "scroll"), ("Ctrl Wheel", "zoom the map"), ("Click in a file", "write there"), ("Esc", "done writing"), ("Ctrl Click a name", "go to what it is"), ("F12", "the same, at the cursor"), ("Ctrl S", "save this file"), ("Ctrl Z", "undo"), ("Ctrl Shift Z", "or not after all"), ("Ctrl F", "find"), ("Ctrl H", "find and replace"), ("F3", "the next one"), ("Ctrl G", "go to a line"), ("Ctrl Shift I", "format it, with rustfmt")]),
     ("Write faster", &[("Ctrl Space, Ctrl I", "what fits here"), ("Tab or Enter", "take the suggestion"), ("Tab, Shift Tab", "further in, or back"), ("Alt ↑ ↓", "move the line"), (COPIES, "copy the line"), ("Ctrl Shift K", "take the line away"), ("Ctrl Enter", "a new line below"), ("Ctrl /", "a comment, or not"), ("Ctrl D", "the next same word too"), ("Ctrl Shift L", "all of them"), (BESIDE, "one more cursor"), ("Alt Click", "a cursor there too"), ("Shift Alt Drag", "a block of columns"), ("Shift Alt → ←", "select more, or less"), ("Ctrl Shift \\", "the other bracket")]),
@@ -62,7 +62,7 @@ fn wide(words: impl Into<String>, act: Act) -> Item { Item::Wide { text: words.i
 fn back() -> Item { Item::Wide { text: "Back to normal".into(), act: Act::Mode(None), on: true, tip: "Esc" } }
 fn fold(words: impl Into<String>, small: String, inner: Items) -> Item { Item::Fold { row: Row::new(vec![plain(words)], small, Act::None), inner, open: 0 } }
 // what's between ` looks like code
-fn with_code(text: &str) -> Vec<Span> { text.split('`').enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, s)| if i % 2 == 1 { span(s, Font::Code, 12.0, BRIGHT) } else { plain(s) }).collect() }
+pub(super) fn with_code(text: &str) -> Vec<Span> { text.split('`').enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, s)| if i % 2 == 1 { span(s, Font::Code, 12.0, BRIGHT) } else { plain(s) }).collect() }
 fn note(words: impl Into<String>) -> Item { text(vec![dim(words)]) }
 fn say(words: impl Into<String>) -> Item { text(vec![plain(words)]) }
 

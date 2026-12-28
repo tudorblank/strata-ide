@@ -77,6 +77,13 @@ fn finish(open: &mut Option<Part>, out: &mut Vec<Part>) {
     if part != Part::Text(String::new()) && part != Part::Point(String::new()) { out.push(part); }
 }
 
+// a _ here begins _something like this_: where's the other one
+fn leaning(letters: &[char], at: usize) -> Option<usize> {
+    let word = |i: Option<usize>| i.and_then(|i| letters.get(i)).is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '`');
+    if word(at.checked_sub(1)) || !word(Some(at + 1)) { return None }
+    (at + 2..letters.len()).find(|&i| letters[i] == '_' && word(Some(i - 1)) && !word(Some(i + 1))).filter(|&end| !letters[at + 1..end].contains(&'`'))
+}
+
 // [`World`](link) and **World** become `World` and World. What's between ` stays how it is
 fn clean(text: &str) -> String {
     let letters: Vec<char> = text.chars().collect();
@@ -85,6 +92,7 @@ fn clean(text: &str) -> String {
     let mut at = 0;
     // where the one that opens here ends
     let end = |from: usize, open: char, close: char| { let mut deep = 0; (from..letters.len()).find(|&i| { if letters[i] == open { deep += 1; } else if letters[i] == close { deep -= 1; } deep == 0 }) };
+    let mut leans: Vec<usize> = Vec::new(); // where such a _ ends
     let mut skip: Vec<(usize, usize)> = Vec::new(); // where a link ends, and where to go on
     while at < letters.len() {
         if let Some(&(_, on)) = skip.last().filter(|s| s.0 == at) { skip.pop(); at = on; continue }
@@ -95,6 +103,9 @@ fn clean(text: &str) -> String {
             _ if code => out.push(c),
             '\\' if letters.get(at + 1).is_some_and(|n| n.is_ascii_punctuation()) => { at += 1; out.push(letters[at]); }
             '*' if !(side(at.checked_sub(1)) && side(Some(at + 1))) => {}
+            // _this_, but not a_name or _ alone
+            '_' if leans.contains(&at) => {}
+            '_' if let Some(close) = leaning(&letters, at) => leans.push(close),
             '[' => match end(at, '[', ']') {
                 Some(close) => {
                     let on = match letters.get(close + 1) { Some('(') => end(close + 1, '(', ')'), Some('[') => end(close + 1, '[', ']'), _ => None };
@@ -130,6 +141,7 @@ mod tests {
     fn strange_texts() {
         for text in ["", "```", "~~~~\n```\n", "[", "]", "[a](", "[a][", "[[a](b)", "**", "*", "`", "\\", "#", "####### a", "-", "1.", "|", "ă*î*[ș](ț)`", "    ", "\t", "[a]()[b]()", "[[a]](b)(c)", "[![a](b)](c) d"] { read(text); read(&text.repeat(3)); clean(text); }
         assert_eq!(clean("[a](b) and [[c](d)](e) f"), "a and c f");
+        assert_eq!(clean("_this one_, a_name, _x and `_y_`, _z_"), "this one, a_name, _x and `_y_`, z");
         assert_eq!(clean("2 * 3 \\* 4"), "2 * 3 * 4");
     }
 }

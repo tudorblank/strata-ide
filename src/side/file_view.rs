@@ -4,7 +4,7 @@ use crate::draw::motion::ease;
 use crate::draw::ink::{ACCENT, BRIGHT, COLORS, DARK, FAINT, FRESH, GONE, HOVER, TEXT};
 use crate::draw::paint::{color, Color, curve, Painter, Point, Rect, rect, Side};
 use crate::edit::{code as rust, find, Cursor, Cursors};
-use crate::edit::buffer::{columns, Buffer};
+use crate::edit::buffer::{cells, columns, is_word, Buffer};
 use crate::edit::pen::Pen;
 use crate::map::world::World;
 use crate::opened::Opened;
@@ -100,6 +100,23 @@ impl Open {
         }
         let (x, wide) = (text.column(at) as f64 * char, (self.frame.w - gutter(text, char) - char * 3.0).max(char));
         self.across = self.across.min(x).max(x - wide);
+    }
+}
+
+// A word in a file. `from` and `to`: bytes in that line
+#[derive(Clone, PartialEq, Debug)]
+pub struct Word { pub path: String, pub line: usize, pub from: usize, pub to: usize }
+
+impl Word {
+    // None: there's something else in that column, or nothing. A number isn't a word either
+    fn at(path: &str, line: usize, text: &str, column: f64) -> Option<Self> {
+        if column < 0.0 || column as usize >= columns(text) { return None }
+        let text = Buffer::new(text);
+        let mut now = 0;
+        let (at, _) = text.all().char_indices().find(|(_, c)| { now += cells(*c, now); now > column as usize })?;
+        if !text.after(at).is_some_and(is_word) { return None }
+        let word = text.word(at);
+        (!text.after(word.start)?.is_ascii_digit()).then(|| Self { path: path.into(), line, from: word.start, to: word.end })
     }
 }
 
@@ -246,6 +263,33 @@ impl Files {
         if one.tile.is_some() { return self.cell_in_box(view, id, x, y) }
         let look = look(one, text, view.char_width);
         Some((((y - look.top) / LINE).max(0.0) as usize, ((x - look.left) / view.char_width + 0.5).max(0.0) as usize))
+    }
+    // The word that's really there, and not only close to it: which line, and from where to where in that
+    pub fn word(&self, view: &View, id: u64, x: f64, y: f64) -> Option<Word> {
+        let (one, text) = (self.one(id)?, self.text(id)?);
+        let (line, column) = if one.tile.is_some() { self.spot_of(view, id, x, y)? } else { let look = look(one, text, view.char_width); (((y - look.top) / LINE).floor(), ((x - look.left) / view.char_width).floor()) };
+        if line < 0.0 || line as usize >= text.lines() { return None }
+        Word::at(&one.path, line as usize, text.line(line as usize), column)
+    }
+    // The same in a box on the map that you only read. `cell`: which row and column of it
+    pub fn word_on_map(&self, world: &World, tile: usize, (row, column): (f64, f64)) -> Option<Word> {
+        let path = &world.map.files[world.map.tiles[tile].file].path;
+        if row < 0.0 { return None }
+        // you wrote in this file: then the map shows that
+        if let Some(file) = self.opened.get(path) && let Some(look) = &file.look {
+            let (text, span) = (&file.doc.text, look.span(tile)?);
+            let line = text.line_of(span.range.start) + row as usize;
+            if line > text.line_of(span.range.end) { return None }
+            return Word::at(path, line, text.line(line), column.floor() + look.lead(text, span, line) as f64)
+        }
+        let one = &world.map.tiles[tile];
+        let (line, code) = ((one.line + row as usize).checked_sub(1)?, one.code.get(row as usize)?);
+        let whole = world.texts.get(path)?.trim_start_matches('\u{feff}').lines().nth(line)?;
+        // the box begins at the left, the file doesn't. And if it's another line by now, we don't know
+        let words = |text: &str| text.trim_start().trim_end().replace('\t', " ");
+        if words(code) != words(whole) { return None }
+        let indent = |text: &str| columns(&text[..text.len() - text.trim_start().len()]);
+        Word::at(path, line, whole, column.floor() + indent(whole) as f64 - indent(code) as f64)
     }
     #[cfg(feature = "check")]
     pub fn spot(&self, view: &View, id: u64, line: usize, column: usize) -> Option<(f64, f64)> { let one = self.one(id)?; if one.tile.is_some() { return self.spot_in_box(view, id, line, column) } let look = look(one, self.text(id)?, view.char_width); Some((look.left + (column as f64 - 1.0) * view.char_width + 0.5, look.top + (line as f64 - 0.5) * LINE)) }
@@ -585,4 +629,23 @@ fn code(p: &mut Painter, mut zones: Option<&mut Zones>, view: &View, one: &Open,
         }
     });
     Some(caret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_word_under_the_mouse() {
+        let at = |text: &str, column: f64| Word::at("a.rs", 3, text, column).map(|w| text[w.from..w.to].to_string());
+        let line = "\tlet ă漢b = call_me(12, a1);"; // a tab is as wide as four letters, and 漢 as two
+        let tab = columns("\t") as f64;
+        assert_eq!((at(line, 0.0), at(line, tab - 0.1)), (None, None));
+        assert_eq!((at(line, tab), at(line, tab + 2.9), at(line, tab + 3.0)), (Some("let".into()), Some("let".into()), None));
+        for column in 4..8 { assert_eq!(at(line, tab + column as f64), Some("ă漢b".into())); }
+        assert_eq!((at(line, tab + 8.0), at(line, tab + 11.0), at(line, tab + 18.0)), (None, Some("call_me".into()), None));
+        // a number is no name, and there's nothing in front of the line or behind it
+        assert_eq!((at(line, tab + 19.0), at(line, tab + 23.0)), (None, Some("a1".into())));
+        assert_eq!((at(line, -1.0), at(line, 99.0), at("", 0.0)), (None, None, None));
+    }
 }

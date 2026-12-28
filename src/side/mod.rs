@@ -5,6 +5,7 @@ pub mod doc;
 pub mod file_view;
 pub mod find_bar;
 pub mod in_box;
+pub mod meaning;
 pub mod offers;
 pub mod panel;
 pub mod small;

@@ -50,7 +50,7 @@ pub enum Item {
 }
 
 const SIDE: f64 = 16.0;
-type Lines = Vec<Vec<(f64, Span)>>; // where each part starts
+pub type Lines = Vec<Vec<(f64, Span)>>; // where each part starts
 struct Placed { y: f64, h: f64, lines: Lines }
 
 #[derive(Default)]

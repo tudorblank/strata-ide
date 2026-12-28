@@ -1,5 +1,6 @@
 mod bars;
 pub mod desk;
+mod hover;
 mod in_box;
 mod input;
 mod notes;
@@ -62,6 +63,8 @@ pub enum Wish {
     Format { path: String, text: String }, // with rustfmt
     Offers(Arc<Question>), // what fits where you type
     More(Arc<Question>, serde_json::Value), // you took this one: what else does it need
+    Meaning(Arc<Question>), // what the name there is
+    Docs(Arc<Question>, String, serde_json::Value), // what's written about this suggestion
     Whole, // the whole screen, or a window again
 }
 
@@ -134,6 +137,7 @@ pub struct App {
     telling: Option<Lines>, // whose commits are at the end of the panel
     peek: Option<(Peek, f64, f64)>,
     due: Option<(f64, Peek, f64, f64)>, // shown when you rest there long enough
+    hover: hover::Hover,
     pub zones: Zones,
     mouse: Option<(f64, f64)>,
     down: Option<Down>,
@@ -164,7 +168,7 @@ impl App {
         Self {
             view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, in_text: false, boxed: None, jump: None, sketched: 0, wrote: false, finder: Finder::default(), offers: offers::Offers::default(), tapped_text: None, touched: 0.0, half: String::new(), copied: None, asks: None, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
             history: Vec::new(), ahead: Vec::new(), tests: false, yours, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
-            mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
+            hover: hover::Hover::default(), mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
             leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None, noted: false,
         }
     }
@@ -194,6 +198,8 @@ impl App {
             News::Formatted { path, was, now } => self.formatted(&path, &was, now),
             News::Offers(about, all) => self.offered(about, all),
             News::More(about, edits) => self.more_of_it(&about, edits),
+            News::Meaning(about, meaning) => self.meant(&about, meaning),
+            News::Docs(name, meaning) => self.offer_says(&name, meaning),
             News::Notes => { self.noted = true; self.catch_up(); }
             // same code, compared with something else. You asked for that
             News::Compared(world) => { if !self.reading { self.say(String::new(), false); } self.waiting = Some(world); self.catch_up(); }
@@ -406,7 +412,7 @@ impl App {
         if self.history.len() > 200 { self.history.remove(0); }
         self.ahead.clear();
     }
-    fn hide(&mut self) { (self.peek, self.due) = (None, None); }
+    fn hide(&mut self) { (self.peek, self.due) = (None, None); self.hover.stop(); }
 
     pub fn go(&mut self, tile: usize, line: Option<usize>, member: Option<usize>) {
         if tile >= self.view.plan.tiles.len() { return }
@@ -923,6 +929,7 @@ impl App {
         self.catch_up();
         let mut more = self.step_windows();
         if let Some((when, ..)) = self.due && now >= when && let Some((_, peek, x, y)) = self.due.take() { self.peek = Some((peek, x, y)); }
+        self.step_hover();
         let mut zones = std::mem::take(&mut self.zones);
         zones.all.clear();
         let map = self.map_frame();
@@ -973,7 +980,7 @@ impl App {
     }
 
     // when something has to happen, even if nobody touches anything
-    pub fn next(&self) -> Option<f64> { [self.due.as_ref().map(|d| d.0), self.yours.due().map(|t| t + 50.0), self.files.opened.due().map(|t| t + 20.0), self.next_blink(), self.jump.as_ref().map(|j| j.0), self.until, self.updating.map(|t| t + SLOW + 1.0).filter(|&t| t > self.now)].into_iter().flatten().reduce(f64::min) }
+    pub fn next(&self) -> Option<f64> { [self.due.as_ref().map(|d| d.0), self.hover.due(), self.offers.due(), self.yours.due().map(|t| t + 50.0), self.files.opened.due().map(|t| t + 20.0), self.next_blink(), self.jump.as_ref().map(|j| j.0), self.until, self.updating.map(|t| t + SLOW + 1.0).filter(|&t| t > self.now)].into_iter().flatten().reduce(f64::min) }
 
     // false: it couldn't, and it tries again in a moment
     pub fn save(&mut self) -> bool { self.keep_windows(); let _ = self.files.opened.write_drafts(self.now); match self.yours.write() { Ok(()) => true, Err(why) => { self.say(why, true); false } } }

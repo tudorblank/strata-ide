@@ -7,14 +7,18 @@ use crate::map::code::kind_color;
 use crate::side::doc::{dim, flow, write};
 use crate::ui::{Act, button, Point, Scroll, Slide, Zones};
 use crate::view::View;
-use crate::view::layout::letters;
+use crate::view::layout::{letters, FONT};
 
 // The Block View: functions and types you keep open while you go on. Only their own code, below each other, and always up to date
 
 pub const MOST: usize = 8;
 const HEAD: f64 = 34.0;
 #[derive(Default)]
-pub struct Blocks { pub keys: Vec<String>, pub seen: bool, pub slide: Slide, across: HashMap<String, f64>, frames: Vec<(String, Rect, f64)> }
+pub struct Blocks { pub keys: Vec<String>, pub seen: bool, pub slide: Slide, across: HashMap<String, f64>, frames: Vec<Frame> }
+// one piece of code. `free`: its name covers what's above this
+struct Frame { key: String, code: Rect, most: f64, free: f64 }
+const ROW: f64 = 17.0;
+const SIZE: f64 = 12.0;
 
 impl Blocks {
     pub fn new(keys: Vec<String>) -> Self { Self { keys, ..Self::default() } }
@@ -29,7 +33,7 @@ impl Blocks {
         p.fill(frame, 0.0, PANEL);
         self.frames.clear();
         let map = &view.world.map;
-        let (size, high, char) = (12.0, 17.0, view.char_width * 12.0 / 13.0);
+        let (size, high, char) = (SIZE, ROW, view.char_width * SIZE / FONT);
         p.inside(rect(frame.x + 1.0, frame.y, frame.w - 1.0, frame.h), |p| {
             let shown = self.shown(view);
             if shown.is_empty() {
@@ -57,10 +61,10 @@ impl Blocks {
                         }
                     }
                 });
-                self.frames.push((key, code, (longest - code.w).max(0.0)));
                 // its name stays on top while you see any of it
                 let bottom = code.bottom();
                 let top = y.max(frame.y).min(bottom - HEAD);
+                self.frames.push(Frame { key, code, most: (longest - code.w).max(0.0), free: top + HEAD });
                 let bar = rect(frame.x + 1.0, top, frame.w - 1.0, HEAD);
                 zones.block(p, bar);
                 p.fill(bar, 0.0, PANEL);
@@ -84,6 +88,12 @@ impl Blocks {
     }
 
     pub fn move_across(&mut self, x: f64, y: f64, by: f64) {
-        if let Some((key, _, most)) = self.frames.iter().find(|f| f.1.has(x, y)) { let at = self.across.entry(key.clone()).or_default(); *at = (*at + by).clamp(0.0, *most); }
+        if let Some(f) = self.frames.iter().find(|f| f.code.has(x, y)) { let at = self.across.entry(f.key.clone()).or_default(); *at = (*at + by).clamp(0.0, f.most); }
+    }
+    // which code is here, and which row and column of it
+    pub fn cell(&self, view: &View, x: f64, y: f64) -> Option<(usize, (f64, f64))> {
+        let f = self.frames.iter().find(|f| f.code.has(x, y) && y >= f.free)?;
+        let across = self.across.get(&f.key).copied().unwrap_or(0.0).min(f.most);
+        Some((view.plan.boxes[view.plan.find(&f.key)?].tile, ((y - f.code.y - 2.0) / ROW, (x - f.code.x - 16.0 + across) / (view.char_width * SIZE / FONT))))
     }
 }

@@ -63,6 +63,7 @@ impl RustAnalyzer {
                 "experimental": { "serverStatusNotification": true },
                 "textDocument": {
                     "diagnostic": {}, // it only looks for mistakes when we ask
+                    "hover": { "contentFormat": ["markdown"] },
                     // what fits where you type. The `use` line for it comes when you take one
                     "completion": { "completionItem": { "snippetSupport": true, "labelDetailsSupport": true, "deprecatedSupport": true, "resolveSupport": { "properties": ["documentation", "additionalTextEdits"] } } },
                 },
@@ -220,6 +221,7 @@ fn options(careful: bool) -> Value {
     json!({
         "checkOnSave": false, "cargo": { "buildScripts": { "enable": !careful }, "cfgs": ["debug_assertions"] }, "procMacro": { "enable": !careful },
         "completion": { "callable": { "snippets": "add_parentheses" }, "fullFunctionSignatures": { "enable": true } },
+        "hover": { "documentation": { "keywords": { "enable": false } }, "memoryLayout": { "enable": false }, "dropGlue": { "enable": false }, "links": { "enable": false } },
     })
 }
 

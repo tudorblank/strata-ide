@@ -99,7 +99,7 @@ impl Shell {
                 Wish::Paste => if let Some(text) = self.clipboard().and_then(|c| c.get_text().ok()) && let Some(app) = self.desk.app() { app.pasted(&text); },
                 Wish::Format { path, text } => { let news = self.news.clone(); thread::spawn(move || { let now = format::format(&root.join(&path), &text); let _ = news.send_event(Event::Of(id, News::Formatted { path, was: text, now })); }); }
                 Wish::Whole => self.whole(),
-                Wish::Again | Wish::Since(_) | Wish::Looked(_) | Wish::Story { .. } | Wish::Offers(_) | Wish::More(..) => {} // the desk did those
+                Wish::Again | Wish::Since(_) | Wish::Looked(_) | Wish::Story { .. } | Wish::Offers(_) | Wish::More(..) | Wish::Meaning(_) | Wish::Docs(..) => {} // the desk did those
             }
         }
         if std::mem::take(&mut self.desk.pick) { self.pick(); }

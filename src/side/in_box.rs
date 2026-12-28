@@ -104,6 +104,13 @@ impl Files {
         let line = piece.first + row.max(0.0) as usize;
         Some((line.min(piece.last), (column + 0.5).max(0.0) as usize + piece.lead(line.min(piece.last))))
     }
+    // a line of the file, and a column in it. Also where there's nothing
+    pub(super) fn spot_of(&self, view: &View, id: u64, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (at, piece, one, _) = self.boxed_in(Some(view), id)?;
+        let (row, column) = view.cell(at, x - one.frame.x, y - one.frame.y);
+        let line = piece.first as f64 + row.floor();
+        (row >= 0.0 && line <= piece.last as f64).then(|| (line, column.floor() + piece.lead(line as usize) as f64))
+    }
     pub(super) fn place_in_box(&self, view: &View, id: u64, x: f64, y: f64) -> Option<usize> {
         let (at, piece, one, _) = self.boxed_in(Some(view), id)?;
         Some(piece.place(view.cell(at, x - one.frame.x, y - one.frame.y)))

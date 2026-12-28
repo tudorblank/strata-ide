@@ -73,7 +73,8 @@ impl App {
     pub(super) fn slide(&mut self, what: Scroll) -> &mut crate::ui::Slide { match what { Scroll::Panel => &mut self.doc.slide, Scroll::Strip => &mut self.strip.slide, Scroll::Blocks => &mut self.blocks.slide, Scroll::File(id) => self.files.slide(id).unwrap_or(&mut self.blocks.slide), Scroll::Found => &mut self.search.slide, Scroll::Offers => match self.offers.list() { Some(list) => list.slide(), None => &mut self.blocks.slide } } }
 
     // the mouse is here now: what does it rest on? true: on something else than before
-    pub(super) fn rest(&mut self, moved: bool) -> bool {
+    pub(super) fn rest(&mut self, moved: bool) -> bool { let changed = self.rest_here(moved); self.rest_on_word(moved); changed }
+    fn rest_here(&mut self, moved: bool) -> bool {
         let zone = self.mouse.and_then(|(x, y)| self.zones.at(x, y)).cloned();
         let (x, y) = self.mouse.unwrap_or_default();
         let changed = zone != self.zones.hot;
@@ -85,6 +86,7 @@ impl App {
                 _ => {}
             }
             self.hide();
+            self.hover.leave();
             self.zones.hot = zone.clone();
             if let Some(zone) = zone {
                 match zone.point {
@@ -107,6 +109,7 @@ impl App {
         if let Some(hit) = hit && hit != self.view.hover {
             self.view.hover = hit;
             self.hide();
+            self.hover.leave();
             let link = self.view.link(&hit).copied();
             self.mark(link.map(|l| (l.to, l.member)).or_else(|| hit.member.and_then(|m| self.view.what(m))));
             if let Some(problem) = hit.problem.or_else(|| self.view.badges.iter().find(|b| Some(b.id) == hit.badge).and_then(|b| b.one)) {

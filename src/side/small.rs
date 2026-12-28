@@ -5,8 +5,10 @@ use crate::draw::paint::{color, Color, Painter, Rect, rect, Side};
 use crate::map::code::kind_color;
 use crate::map::data::{count, Kind, Since, Tour};
 use crate::map::intro::Part;
+use crate::map::meaning::Meaning;
 use crate::map::world::World;
 use crate::side::doc::{draw_spans, flow, plain, span, Span, write};
+use crate::side::meaning::{Card, HIGHEST, WIDEST};
 use crate::side::panel::Panel;
 use crate::ui::{Act, button, Point, Scroll, Slide, Zones};
 use crate::view::View;
@@ -18,7 +20,7 @@ use crate::yours::sticky::{Note, Typing};
 // --- a small window with the code of what's under the mouse
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Peek { Code { tile: usize, line: usize }, Gone { tile: usize, removed: usize }, Words(String) }
+pub enum Peek { Code { tile: usize, line: usize }, Gone { tile: usize, removed: usize }, Words(String), Meaning(Meaning) }
 
 const FRAME: Color = color(0x474747);
 
@@ -39,6 +41,12 @@ pub fn draw_peek(p: &mut Painter, world: &World, char_width: f64, peek: &Peek, x
             p.fill(r, 5.0, HOVER);
             p.edge(r, 5.0, FRAME);
             write(p, &lines, r.x + 8.0, r.y + 5.0, 17.0);
+            return;
+        }
+        Peek::Meaning(it) => {
+            let card = Card::new(p, it, WIDEST.min(window.0 - 16.0), HIGHEST);
+            let (w, h) = card.size();
+            card.draw(p, put(x, y, w, h, window));
             return;
         }
         Peek::Code { tile: id, line } => {

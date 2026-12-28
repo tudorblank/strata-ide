@@ -61,6 +61,8 @@ impl List {
     fn see(&mut self) { let y = self.chosen as f64 * ROW; self.slide.set(self.shown.len() as f64 * ROW, (self.shown.len() as f64).min(ROWS) * ROW); self.slide.show(y, y + ROW); }
     pub fn has(&self, x: f64, y: f64) -> bool { self.place.has(x, y) }
     pub fn slide(&mut self) -> &mut Slide { &mut self.slide }
+    pub fn place(&self) -> Rect { self.place }
+    pub fn moved(&self) -> bool { self.moved }
     pub fn hide(&mut self) { self.place = Rect::default(); }
 
     // `caret`: where you type, `typed`: how wide that word is until there. `room`: it stays in here

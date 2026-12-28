@@ -55,7 +55,7 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             "start" => t.start(), // reads, and doesn't wait for it
             "tabs" => { let at = t.desk.at; for tab in &t.desk.tabs { println!("{}{}{}{}{}", if at == Some(tab.id) { "> " } else { "  " }, tab.app.title(), if tab.app.changed { ", changed" } else { "" }, if tab.app.reading { ", reading" } else { "" }, tab.app.trouble.as_ref().map(|w| format!(", trouble: {w}")).unwrap_or_default()); } println!("{}", t.desk.said().trim()); }
             // what comes in while so many real milliseconds go by
-            "watch" => { let end = Instant::now() + Duration::from_millis(n(0) as u64); while let Ok((id, news)) = t.news.recv_timeout(end.saturating_duration_since(Instant::now())) { t.desk.news(id, news); } t.paint(); }
+            "watch" => { t.grant()?; let end = Instant::now() + Duration::from_millis(n(0) as u64); while let Ok((id, news)) = t.news.recv_timeout(end.saturating_duration_since(Instant::now())) { t.desk.news(id, news); } t.paint(); }
             "size" => { (t.w, t.h, t.scale) = (n(0), n(1), if n(2) > 0.0 { n(2) } else { 1.0 }); t.settle(); }
             "shot" => { t.settle(); t.shot(rest)?; }
             "now" => { t.paint(); t.shot(rest)?; }
@@ -93,6 +93,18 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
                 t.answers()?; t.paint();
                 all.push(format!("{c} {:.0}/{:.0}", own.as_secs_f64() * 1000.0, start.elapsed().as_secs_f64() * 1000.0));
             } println!("{}", all.join(", ")); }
+            // rests on that line and column of the file you're in, or on a place of the window: what does it say there
+            "rest" => {
+                t.grant()?;
+                if rest.contains(',') { let at: Vec<f64> = rest.split(',').filter_map(|n| n.trim().parse().ok()).collect(); t.to(at.first().copied().unwrap_or(0.0), at.get(1).copied().unwrap_or(0.0)); }
+                else { let (x, y) = t.app().spot(n(0) as usize, n(1) as usize).ok_or("no file here")?; t.to(x + 2.0, y + BAR); }
+                t.now += 400.0;
+                t.paint();
+                let start = Instant::now();
+                t.answers()?;
+                t.paint();
+                println!("{} in {:.0} ms", t.app().say_peek(), start.elapsed().as_secs_f64() * 1000.0);
+            }
             "top" => println!("{}", t.app().at_top()),
             // at that line and column of the file you're in: click there
             "spot" => { let (x, y) = t.app().spot(n(0) as usize, n(1) as usize).ok_or("no file here")?; t.to(x, y + BAR); t.desk.pressed(x, y + BAR, Button::Left); t.desk.released(x, y + BAR); t.settle(); }
@@ -505,7 +517,7 @@ impl Test {
     fn answers(&mut self) -> Result<(), String> {
         for _ in 0..500 {
             for (_, _, wish) in self.desk.wishes() { if let Wish::Copy(text) = wish { self.clip = text; } }
-            if !self.app().waits_for_offers() { return Ok(()) }
+            if !self.app().waits_for_offers() && !self.app().waits_for_hover() { return Ok(()) }
             let (id, news) = self.news.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer")?;
             self.desk.news(id, news);
         }
@@ -520,7 +532,7 @@ impl Test {
         paths.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(root.join(p)).map_or(0, |m| m.len())));
         for n in 1..paths.len() { let other = n + next(paths.len() - n); paths.swap(n, other); }
         paths.truncate(6);
-        let (mut slowest, mut all, mut many, mut offered) = ((0.0f64, String::new()), 0.0, 0, 0);
+        let (mut slowest, mut all, mut many, mut offered, mut rested) = ((0.0f64, String::new()), 0.0, 0, 0, 0);
         for path in &paths {
             let tiles: Vec<usize> = { let map = self.app().view.world.map.clone(); (0..map.tiles.len()).filter(|&t| map.files[map.tiles[t].file].path == *path && self.app().view.plan.tiles[t].is_some()).collect() };
             if inside && tiles.is_empty() { continue }
@@ -556,6 +568,14 @@ impl Test {
                     _ => { let key = keys[next(keys.len())]; self.desk.key(key, held); format!("{key:?} {held:?}") }
                 };
                 self.now += [30.0, 30.0, 30.0, 2000.0][next(4)];
+                // the mouse rests somewhere, and sometimes you're gone before it's said what's there
+                if next(6) == 0 {
+                    let around = self.app().caret;
+                    self.to((around.x + next(500) as f64 - 250.0).max(0.0), (around.y + BAR + next(300) as f64 - 150.0).max(BAR));
+                    self.now += 310.0;
+                    self.paint();
+                    if next(3) > 0 { self.answers()?; if self.app().say_peek() != "nothing" { rested += 1; } }
+                }
                 self.paint();
                 let took = start.elapsed().as_secs_f64() * 1000.0;
                 (all, many) = (all + took, many + 1);
@@ -569,7 +589,7 @@ impl Test {
             if inside && self.app().pen().is_none() && let Some(id) = self.app().view.plan.tiles[tiles[0]] { self.app().write_here(id, None); }
             self.app().all_back(path, &std::fs::read(root.join(path)).map_err(|e| e.to_string())?)?;
         }
-        Ok(format!("{many} keys in {} files, {offered} times with suggestions, and undone they are all exactly as on the disk. {:.1} ms for one with its picture, the slowest {:.1} ms ({})", paths.len(), all / many as f64, slowest.0, slowest.1))
+        Ok(format!("{many} keys in {} files, {offered} times with suggestions, {rested} names said what they are, and undone they are all exactly as on the disk. {:.1} ms for one with its picture, the slowest {:.1} ms ({})", paths.len(), all / many as f64, slowest.0, slowest.1))
     }
     fn random(&mut self, times: usize, seed: u64, others: &[World], folders: &[PathBuf]) -> Result<(), String> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

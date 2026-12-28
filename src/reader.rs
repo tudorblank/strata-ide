@@ -11,6 +11,7 @@ use crate::changes::compare;
 use crate::git::{self, Changes, Past};
 use crate::changes::looked::Looked;
 use crate::map::data::{Choices, Map, Since, Texts};
+use crate::map::meaning::Meaning;
 use crate::map::world::World;
 use crate::offers::{Edit, Offer, Question};
 use crate::places;
@@ -49,11 +50,13 @@ pub enum News {
     Formatted { path: String, was: String, now: Result<String, String> }, // rustfmt did this one
     Offers(Arc<Question>, Vec<Offer>), // this fits there
     More(Arc<Question>, Option<Vec<Edit>>), // and this has to change too for the one you took. None: nobody knows
+    Meaning(Arc<Question>, Option<Meaning>), // that name is this
+    Docs(String, Option<Meaning>), // and this suggestion
     Notes, // something is different in the project's `.strata`. That's not code, so nothing is read again
 }
 
 // what the window wants from it
-pub enum Order { Read, Front(bool), Since(Since), Looked, NotLooked, Story(String, usize, usize), Offers(Arc<Question>), More(Arc<Question>, serde_json::Value) }
+pub enum Order { Read, Front(bool), Since(Since), Looked, NotLooked, Story(String, usize, usize), Offers(Arc<Question>), More(Arc<Question>, serde_json::Value), Meaning(Arc<Question>), Docs(Arc<Question>, String, serde_json::Value) }
 
 // the project, as it was read the last time. Comparing it with something else doesn't read it again: that takes seconds
 pub struct Project { root: PathBuf, shelf: Shelf, reader: Reader, looked: Looked, since: Since, last: Option<(Map, Arc<Texts>)>,
@@ -79,6 +82,8 @@ impl Project {
 
     pub fn offers(&mut self, question: &Question) -> Vec<Offer> { self.reader.typing(&self.root, &question.texts, |it| offers::ask(it, question)).unwrap_or_default() }
     pub fn more(&mut self, question: &Question, item: serde_json::Value) -> Option<Vec<Edit>> { self.reader.typing(&self.root, &question.texts, |it| offers::more(it, question, item)) }
+    pub fn meaning(&mut self, question: &Question) -> Option<Meaning> { self.reader.typing(&self.root, &question.texts, |it| offers::meaning(it, question)).flatten() }
+    pub fn docs(&mut self, question: &Question, item: serde_json::Value) -> Option<Meaning> { self.reader.typing(&self.root, &question.texts, |it| offers::docs(it, question, item)).flatten() }
 
     // Is every name checked? After a change others can see, the map comes first, and then this
     pub fn sure(&self) -> bool { self.reader.sure() }
@@ -140,8 +145,9 @@ pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> 
 
 // You type faster than it can answer: only the last question counts
 fn newest(mut order: Order, orders: &Receiver<Order>, next: &mut Option<Order>) -> Order {
-    while matches!(order, Order::Offers(_)) && let Ok(other) = orders.try_recv() {
-        if matches!(other, Order::Offers(_)) { order = other; } else { *next = Some(other); break }
+    let quick = |o: &Order| matches!(o, Order::Offers(_) | Order::Meaning(_) | Order::Docs(..));
+    while quick(&order) && let Ok(other) = orders.try_recv() {
+        if std::mem::discriminant(&other) == std::mem::discriminant(&order) { order = other; } else { *next = Some(other); break }
     }
     order
 }
@@ -194,6 +200,8 @@ impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
             Order::Story(file, first, last) => { self.story(file, first, last); None }
             Order::Offers(question) => { self.typed = Some(Instant::now()); let list = self.project.offers(&question); Some(News::Offers(question, list)) }
             Order::More(question, item) => { let edits = self.project.more(&question, item); Some(News::More(question, edits)) }
+            Order::Meaning(question) => { let meaning = self.project.meaning(&question); Some(News::Meaning(question, meaning)) }
+            Order::Docs(question, name, item) => { let meaning = self.project.docs(&question, item); Some(News::Docs(name, meaning)) }
             // not read yet? Then it counts when it is
             Order::Since(_) | Order::Looked | Order::NotLooked => { self.project.order(order); self.compare() }
         }
