@@ -80,6 +80,19 @@ pub fn run(folders: &[PathBuf], careful: bool) -> Result<(), String> {
             "enters" => { let mut all = Vec::new(); for _ in 0..n(0) as usize { t.now += 40.0; let start = Instant::now(); t.app().key(Press::Enter, Held::default()); let key = start.elapsed(); t.paint(); all.push((start.elapsed().as_secs_f64() * 1000.0, key.as_secs_f64() * 1000.0)); } all.sort_by(|a, b| a.0.total_cmp(&b.0)); println!("an Enter takes {:.1} ms ({:.1} without the map), the slowest {:.1}", all[all.len() / 2].0, all[all.len() / 2].1, all[all.len() - 1].0); t.settle(); }
             // the file you're in, with its cursors, some lines around the first one. And whatever it says at the top
             "cursor" => println!("{}", t.app().say_text(n(0) as usize)),
+            // what fits there. Waits until somebody said so
+            "offers" => { t.grant()?; let start = Instant::now(); t.hear(|t| t.app().waits_for_offers())?; println!("{} in {:.0} ms", t.app().say_offers(), start.elapsed().as_secs_f64() * 1000.0); }
+            // so long, on a real clock: whoever reads the project works on
+            "nap" => std::thread::sleep(Duration::from_millis(n(0) as u64)),
+            // how long it takes for each letter: the window with its picture, and until the suggestions are there
+            "pace" => { let mut all = Vec::new(); for c in rest.chars() {
+                t.now += 40.0;
+                let start = Instant::now();
+                t.app().typed(&c.to_string()); t.paint();
+                let own = start.elapsed();
+                t.answers()?; t.paint();
+                all.push(format!("{c} {:.0}/{:.0}", own.as_secs_f64() * 1000.0, start.elapsed().as_secs_f64() * 1000.0));
+            } println!("{}", all.join(", ")); }
             "top" => println!("{}", t.app().at_top()),
             // at that line and column of the file you're in: click there
             "spot" => { let (x, y) = t.app().spot(n(0) as usize, n(1) as usize).ok_or("no file here")?; t.to(x, y + BAR); t.desk.pressed(x, y + BAR, Button::Left); t.desk.released(x, y + BAR); t.settle(); }
@@ -488,6 +501,16 @@ impl Test {
     }
 
     // someone who presses anything. It may not stop, and the map may not end up out of view
+    // until nobody waits for a suggestion anymore
+    fn answers(&mut self) -> Result<(), String> {
+        for _ in 0..500 {
+            for (_, _, wish) in self.desk.wishes() { if let Wish::Copy(text) = wish { self.clip = text; } }
+            if !self.app().waits_for_offers() { return Ok(()) }
+            let (id, news) = self.news.recv_timeout(Duration::from_secs(20)).map_err(|_| "no answer")?;
+            self.desk.news(id, news);
+        }
+        Err("it keeps waiting".into())
+    }
     fn write(&mut self, times: usize, seed: u64, inside: bool) -> Result<String, String> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move |most: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state >> 20) as usize % most.max(1) };
@@ -497,7 +520,7 @@ impl Test {
         paths.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(root.join(p)).map_or(0, |m| m.len())));
         for n in 1..paths.len() { let other = n + next(paths.len() - n); paths.swap(n, other); }
         paths.truncate(6);
-        let (mut slowest, mut all, mut many) = ((0.0f64, String::new()), 0.0, 0);
+        let (mut slowest, mut all, mut many, mut offered) = ((0.0f64, String::new()), 0.0, 0, 0);
         for path in &paths {
             let tiles: Vec<usize> = { let map = self.app().view.world.map.clone(); (0..map.tiles.len()).filter(|&t| map.files[map.tiles[t].file].path == *path && self.app().view.plan.tiles[t].is_some()).collect() };
             if inside && tiles.is_empty() { continue }
@@ -513,7 +536,21 @@ impl Test {
                 let keys = [Press::Left, Press::Right, Press::Up, Press::Down, Press::Home, Press::End, Press::Enter, Press::Enter, Press::Backspace, Press::Backspace, Press::Delete, Press::Tab, Press::Tab, Press::PageDown, Press::PageUp, Press::Char('d'), Press::Char('l'), Press::Char('/'), Press::Char(']'), Press::Char('['), Press::Char('z'), Press::Char('z'), Press::Char('y'), Press::Char('c'), Press::Char('x'), Press::Char('v'), Press::Char('k'), Press::Char('a')];
                 let words = ["a", "b", "{", "\"", "/", "/*", "*/", "ă🦀", "漢", "(", "}", ")", "'", " ", "let x = 1;", "12", "é"];
                 let start = Instant::now();
-                let did = match next(5) {
+                let did = match next(6) {
+                    // ask what fits, and take one of them. Sometimes you type on before the answer is there, or before its `use` line is
+                    5 => {
+                        let words = ["\nself.", "\nlet a = Ha", "\nx.", " std::", "\nlet b: Ar", "s", "Str", "\nOk", ".m", "\nPath"][next(10)];
+                        let started = self.desk.app().is_some_and(|a| a.pen().is_some());
+                        for c in words.chars() { if c == '\n' { self.desk.key(Press::Enter, Held::default()); } else { self.app().typed(&c.to_string()); } self.paint(); }
+                        if started && next(4) > 0 { self.answers()?; }
+                        if self.app().chooses() { offered += 1; }
+                        for _ in 0..next(12) { self.desk.key([Press::Down, Press::Down, Press::Up, Press::PageDown][next(4)], Held::default()); }
+                        self.paint();
+                        if next(6) > 0 { self.desk.key([Press::Tab, Press::Enter][next(2)], Held::default()); }
+                        if next(3) == 0 { self.app().typed("z"); }
+                        if next(3) > 0 { self.answers()?; }
+                        format!("suggestions for {words}")
+                    }
                     0..=2 => { let w = words[next(words.len())]; self.app().typed(w); format!("typed {w}") }
                     3 if next(6) == 0 => { let (a, b) = (next(1200) as f64, 120.0 + next(800) as f64); self.desk.pressed(a, b, Button::Left); self.desk.moved(a + 90.0, b + 40.0); self.desk.released(a + 90.0, b + 40.0); "mouse".into() }
                     _ => { let key = keys[next(keys.len())]; self.desk.key(key, held); format!("{key:?} {held:?}") }
@@ -524,13 +561,15 @@ impl Test {
                 (all, many) = (all + took, many + 1);
                 if took > slowest.0 { slowest = (took, format!("{did} in {path}")); }
                 for (_, _, wish) in self.desk.wishes() { match wish { Wish::Copy(text) => self.clip = text, Wish::Paste => { let text = self.clip.clone(); if text.len() < 20_000 { self.app().pasted(&text); } } _ => {} } }
+                // the answers come whenever they're ready, in the middle of everything else
+                while let Ok((id, news)) = self.news.try_recv() { self.desk.news(id, news); }
                 if step % 16 == 0 || step + 1 == times { if let Some(why) = self.app().strange_text().or_else(|| wrong(&self.app().view.plan, true)) { return Err(format!("step {step}, {did}: {why}")) } }
                 if !inside && self.app().pen().is_none() { self.app().open_file(path, None, false); }
             }
             if inside && self.app().pen().is_none() && let Some(id) = self.app().view.plan.tiles[tiles[0]] { self.app().write_here(id, None); }
             self.app().all_back(path, &std::fs::read(root.join(path)).map_err(|e| e.to_string())?)?;
         }
-        Ok(format!("{many} keys in {} files, and undone they are all exactly as on the disk. {:.1} ms for one with its picture, the slowest {:.1} ms ({})", paths.len(), all / many as f64, slowest.0, slowest.1))
+        Ok(format!("{many} keys in {} files, {offered} times with suggestions, and undone they are all exactly as on the disk. {:.1} ms for one with its picture, the slowest {:.1} ms ({})", paths.len(), all / many as f64, slowest.0, slowest.1))
     }
     fn random(&mut self, times: usize, seed: u64, others: &[World], folders: &[PathBuf]) -> Result<(), String> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

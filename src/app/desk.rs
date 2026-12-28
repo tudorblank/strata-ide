@@ -162,6 +162,8 @@ impl Desk {
                     Wish::Since(since) => Order::Since(since),
                     Wish::Looked(yes) => if yes { Order::Looked } else { Order::NotLooked },
                     Wish::Story { file, first, last } => Order::Story(file, first, last),
+                    Wish::Offers(question) => Order::Offers(question),
+                    Wish::More(question, item) => Order::More(question, item),
                     other => { rest.push((tab.id, tab.root.clone(), other)); continue }
                 };
                 let _ = tab.orders.send(order); // nobody there? Then the window is closing

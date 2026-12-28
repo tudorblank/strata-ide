@@ -4,6 +4,7 @@ pub mod build;
 pub mod files;
 pub mod links;
 pub mod notes;
+pub mod offers;
 pub mod rust_analyzer;
 pub mod shelf;
 pub mod syntax;

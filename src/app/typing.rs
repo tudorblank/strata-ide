@@ -112,6 +112,7 @@ impl App {
             '|' => { self.edit(id, |p| p.partner()); }
             '\\' if shift => { self.edit(id, |p| p.partner()); }
             'i' if shift => self.format(id),
+            'i' | ' ' => self.ask_offers(true),
             'f' | 'h' | 'g' => { self.widen(); if let Some(id) = self.file_here() { self.start_find(id, c == 'h', c == 'g'); } }
             'p' => self.act(Act::Search),
             _ => return false,

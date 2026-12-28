@@ -5,12 +5,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const MAY_KNOW: [(&str, &[&str]); 22] = [
+const MAY_KNOW: [(&str, &[&str]); 23] = [
     // these know nobody
     ("places", &[]),
     ("diff", &[]),
     ("map", &[]),
     ("draw", &[]),
+    // what fits where you type, and which one comes first
+    ("offers", &[]),
     // writing in a text: cursors, undo, and what each key does
     ("edit", &["diff"]),
     // how a file looks, and which line is which piece of the map
@@ -23,17 +25,17 @@ const MAY_KNOW: [(&str, &[&str]); 22] = [
     ("git", &["map"]),
     ("editor", &["places"]),
     ("format", &["places"]),
-    ("read", &["places", "diff", "map", "git"]),
+    ("read", &["places", "diff", "map", "git", "offers"]),
     ("changes", &["places", "diff", "map", "git", "read"]),
     ("problems", &["places", "map"]),
-    ("reader", &["places", "map", "git", "read", "changes", "problems"]),
+    ("reader", &["places", "map", "git", "offers", "read", "changes", "problems"]),
     // what you see of it
     ("view", &["map", "draw", "problems"]),
     ("ui", &["map", "draw", "view", "dock"]),
     ("yours", &["places", "map", "draw", "view", "ui", "dock"]),
-    ("side", &["places", "map", "git", "draw", "problems", "view", "ui", "yours", "edit", "text", "opened", "dock"]),
+    ("side", &["places", "map", "git", "draw", "offers", "problems", "view", "ui", "yours", "edit", "text", "opened", "dock"]),
     // and the ones that connect it all
-    ("app", &["places", "map", "git", "editor", "format", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "edit", "opened", "side", "dock"]),
+    ("app", &["places", "map", "git", "offers", "editor", "format", "read", "changes", "problems", "reader", "draw", "view", "ui", "yours", "edit", "opened", "side", "dock"]),
     ("check", &["places", "map", "git", "format", "read", "changes", "problems", "reader", "draw", "view", "ui", "side", "edit", "text", "opened", "app", "dock"]),
     ("main", &["app", "read", "check"]),
 ];

@@ -12,6 +12,7 @@ use crate::git::{self, Changes, Past};
 use crate::changes::looked::Looked;
 use crate::map::data::{Choices, Map, Since, Texts};
 use crate::map::world::World;
+use crate::offers::{Edit, Offer, Question};
 use crate::places;
 use crate::problems::compiler::{Compiler, Heard};
 use crate::problems::said::Checked;
@@ -19,6 +20,7 @@ use crate::read::build;
 use crate::read::files::SETUP;
 use crate::read::links::Reader;
 use crate::read::notes::Notes;
+use crate::read::offers;
 use crate::read::shelf::Shelf;
 
 // Reads a project when it's opened, and keeps up with it after that
@@ -28,6 +30,7 @@ const LOOK_AWAY: Duration = Duration::from_secs(1); // in a project you don't se
 const QUIET: Duration = Duration::from_millis(60); // nothing is saved for so long: then it's done
 const PATIENCE: Duration = Duration::from_secs(5); // it never stops? Then we don't wait for it
 const REST: Duration = Duration::from_secs(300); // nobody looked at it for so long: rust-analyzer can close
+const TYPING: Duration = Duration::from_secs(2); // you just typed something: then what's not urgent waits, or the next answer would be late
 const MANY: usize = 1000; // files
 
 pub enum News {
@@ -44,11 +47,13 @@ pub enum News {
     Checked(Box<Checked>),
     Explained(String, String), // an error, and the compiler's page about it
     Formatted { path: String, was: String, now: Result<String, String> }, // rustfmt did this one
+    Offers(Arc<Question>, Vec<Offer>), // this fits there
+    More(Arc<Question>, Option<Vec<Edit>>), // and this has to change too for the one you took. None: nobody knows
     Notes, // something is different in the project's `.strata`. That's not code, so nothing is read again
 }
 
 // what the window wants from it
-pub enum Order { Read, Front(bool), Since(Since), Looked, NotLooked, Story(String, usize, usize) }
+pub enum Order { Read, Front(bool), Since(Since), Looked, NotLooked, Story(String, usize, usize), Offers(Arc<Question>), More(Arc<Question>, serde_json::Value) }
 
 // the project, as it was read the last time. Comparing it with something else doesn't read it again: that takes seconds
 pub struct Project { root: PathBuf, shelf: Shelf, reader: Reader, looked: Looked, since: Since, last: Option<(Map, Arc<Texts>)>,
@@ -71,6 +76,9 @@ impl Project {
         (self.last, self.wrong) = (Some((map, Arc::new(texts))), false);
         self.compare()
     }
+
+    pub fn offers(&mut self, question: &Question) -> Vec<Offer> { self.reader.typing(&self.root, &question.texts, |it| offers::ask(it, question)).unwrap_or_default() }
+    pub fn more(&mut self, question: &Question, item: serde_json::Value) -> Option<Vec<Edit>> { self.reader.typing(&self.root, &question.texts, |it| offers::more(it, question, item)) }
 
     // Is every name checked? After a change others can see, the map comes first, and then this
     pub fn sure(&self) -> bool { self.reader.sure() }
@@ -113,12 +121,12 @@ fn alone<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> { thread::scope(
 // Reads it, and then keeps up with it by itself. A project you don't look at only says that it's behind, and catches up when you
 // come back. `tell`: false when nobody listens anymore
 pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> bool + Clone + Send + 'static) {
-    let mut it = Watch { seen: Seen::of(&project.root), compiler: Compiler::new(project.reader.careful()), project, tell, front: true, since: Instant::now(), behind: false, unchecked: true, notes: (0, 0) };
+    let mut it = Watch { seen: Seen::of(&project.root), compiler: Compiler::new(project.reader.careful()), project, tell, front: true, since: Instant::now(), behind: false, unchecked: true, notes: (0, 0), typed: None };
     let mut next = Some(Order::Read);
     loop {
         it.check();
         let news = match next.take() {
-            Some(order) => it.obey(order),
+            Some(order) => { let order = newest(order, orders, &mut next); it.obey(order) }
             None => match orders.recv_timeout(it.pause()) {
                 Ok(order) => { next = Some(order); continue }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -128,6 +136,14 @@ pub fn watch(project: Project, orders: &Receiver<Order>, tell: impl Fn(News) -> 
         let Some(news) = news else { continue };
         if !(it.tell)(news) || !it.project.sure() && !(it.tell)(News::Updating) { return }
     }
+}
+
+// You type faster than it can answer: only the last question counts
+fn newest(mut order: Order, orders: &Receiver<Order>, next: &mut Option<Order>) -> Order {
+    while matches!(order, Order::Offers(_)) && let Ok(other) = orders.try_recv() {
+        if matches!(other, Order::Offers(_)) { order = other; } else { *next = Some(other); break }
+    }
+    order
 }
 
 // Each step gives back what there is to say. None: nothing, or nobody listens anymore, and then the orders stop too
@@ -140,11 +156,14 @@ struct Watch<T> {
     behind: bool, // the files are newer than the map
     compiler: Compiler, // it works next to all this, and nothing here waits for it
     unchecked: bool, // it hasn't looked at this code yet
+    typed: Option<Instant>, // the last time you wanted to know what fits
     notes: (u64, u64), // how `.strata` looks from outside: the last time, and when we said so
 }
 
 impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
-    fn pause(&self) -> Duration { if !self.front { LOOK_AWAY } else if self.project.sure() { LOOK } else { Duration::ZERO } }
+    fn pause(&self) -> Duration { if !self.front { LOOK_AWAY } else if self.project.sure() || self.types() { LOOK } else { Duration::ZERO } }
+
+    fn types(&self) -> bool { self.typed.is_some_and(|t| t.elapsed() < TYPING) }
 
     fn check(&mut self) {
         if !self.unchecked || !self.front { return }
@@ -173,6 +192,8 @@ impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
                 self.update()
             }
             Order::Story(file, first, last) => { self.story(file, first, last); None }
+            Order::Offers(question) => { self.typed = Some(Instant::now()); let list = self.project.offers(&question); Some(News::Offers(question, list)) }
+            Order::More(question, item) => { let edits = self.project.more(&question, item); Some(News::More(question, edits)) }
             // not read yet? Then it counts when it is
             Order::Since(_) | Order::Looked | Order::NotLooked => { self.project.order(order); self.compare() }
         }
@@ -191,7 +212,7 @@ impl<T: Fn(News) -> bool + Clone + Send + 'static> Watch<T> {
     // The files are as we read them. Then there's time for the names we weren't sure about, until something else is more important
     fn nothing_new(&mut self, orders: &Receiver<Order>, next: &mut Option<Order>) -> Option<News> {
         if !self.front && self.since.elapsed() > REST { self.project.reader.rest(); }
-        if !self.front || self.project.sure() { return None }
+        if !self.front || self.project.sure() || self.types() { return None }
         let (root, asked) = (self.project.root.clone(), RefCell::new(None));
         let done = self.project.settle(|| {
             if let Ok(order) = orders.try_recv() { *asked.borrow_mut() = Some(order); }

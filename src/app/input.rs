@@ -70,7 +70,7 @@ impl App {
     pub fn busy(&self) -> bool { self.down.is_some() } // a button is down that was pressed in here
     pub fn left(&mut self) { self.mouse = None; self.rest(false); }
 
-    pub(super) fn slide(&mut self, what: Scroll) -> &mut crate::ui::Slide { match what { Scroll::Panel => &mut self.doc.slide, Scroll::Strip => &mut self.strip.slide, Scroll::Blocks => &mut self.blocks.slide, Scroll::File(id) => self.files.slide(id).unwrap_or(&mut self.blocks.slide), Scroll::Found => &mut self.search.slide } }
+    pub(super) fn slide(&mut self, what: Scroll) -> &mut crate::ui::Slide { match what { Scroll::Panel => &mut self.doc.slide, Scroll::Strip => &mut self.strip.slide, Scroll::Blocks => &mut self.blocks.slide, Scroll::File(id) => self.files.slide(id).unwrap_or(&mut self.blocks.slide), Scroll::Found => &mut self.search.slide, Scroll::Offers => match self.offers.list() { Some(list) => list.slide(), None => &mut self.blocks.slide } } }
 
     // the mouse is here now: what does it rest on? true: on something else than before
     pub(super) fn rest(&mut self, moved: bool) -> bool {
@@ -145,7 +145,7 @@ impl App {
         }
         // in a text you write. Anywhere else, the keys are for the map again
         let text = zone.as_ref().map(|z| z.act.clone());
-        if !matches!(text, Some(Act::Write(_) | Act::Seek(_) | Act::Drag(_) | Act::Stop | Act::Widen | Act::Stays(..) | Act::Edge(..) | Act::Save | Act::Undo(_))) && !self.just_opened() && button != Button::Middle { self.leave_box(); (self.in_text, self.finder.focus) = (false, false); }
+        if !matches!(text, Some(Act::Write(_) | Act::Offer(_) | Act::Seek(_) | Act::Drag(_) | Act::Stop | Act::Widen | Act::Stays(..) | Act::Edge(..) | Act::Save | Act::Undo(_))) && !self.just_opened() && button != Button::Middle { self.leave_box(); (self.in_text, self.finder.focus) = (false, false); }
         if let Some(zone) = zone {
             // the wheel and the middle button are for the map, also there
             if button == Button::Middle && matches!(zone.act, Act::Write(id) if self.boxed == Some(id)) { self.view.stop(); self.down = Some(Down::Map { x, y, moved: false, camera: self.view.camera, left }); return }
@@ -238,6 +238,7 @@ impl App {
         if held.shift && dx == 0.0 { (dx, dy) = (dy, 0.0); }
         let over = |r: Rect| r.has(x, y);
         if self.search.open { self.search.slide.by(dy); }
+        else if let Some(list) = self.offers.list().filter(|l| l.has(x, y)) { list.slide().by(dy); }
         else if over(self.panel_frame()) { let frame = self.doc_frame(); if dx.abs() > dy.abs() { self.doc.move_across(frame, y, dx); } else { self.doc.slide.by(dy); } }
         else if over(self.strip_frame()) { self.strip.slide.by(dy); }
         else if let Some(pane) = self.dock.at(x, y).map(|p| p.front()).filter(|p| self.ready && *p != Pane::Graph) {
@@ -264,7 +265,8 @@ impl App {
         if self.search.open { return self.key_in_search(key, held) }
         if self.writing.is_some() { return self.key_in_note(key, held) }
         if self.finds() { return self.key_in_find(key, held) }
-        if let Some(id) = self.pen() && self.key_in_text(id, key, held) { return }
+        if self.key_in_offers(key, held) { return }
+        if let Some(id) = self.pen() && self.key_in_text(id, key, held) { if key == Press::Backspace { self.offer_less(); } return }
         if held.ctrl && self.ready { match key { Press::Char('z') => return self.undo(!held.shift), Press::Char('y') => return self.undo(false), Press::Char('s') => return self.act(Act::Save), _ => {} } }
         if key == Press::Escape && matches!(self.down, Some(Down::Tab { .. })) { self.down = None; return }
         if key == Press::Escape && matches!(self.down, Some(Down::Box { .. })) { (self.down, self.view.moving) = (None, None); return } // it stays where it was

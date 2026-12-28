@@ -44,6 +44,11 @@ impl Change {
         }
         place.saturating_add_signed(by)
     }
+    // The same for where a piece of code begins. What's put in right there is a part of it, but a `use` line never is
+    pub fn follow_start(&self, place: usize) -> usize {
+        let uses = |s: &Swap| s.at == place && s.old.is_empty() && s.new.trim_start().starts_with("use ") && s.new.ends_with('\n');
+        self.follow(place, self.0.iter().any(uses))
+    }
 }
 
 // how many columns a letter needs, if it starts in that one

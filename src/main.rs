@@ -12,6 +12,7 @@ mod editor;
 mod format;
 mod git;
 mod map;
+mod offers;
 mod opened;
 mod places;
 mod problems;

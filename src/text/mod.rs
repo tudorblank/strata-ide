@@ -143,7 +143,7 @@ impl Text {
     pub fn follow(&mut self, change: &Change) {
         let mut least = 0; // you changed the end of one and the beginning of the next at once? Then the first one has what's new
         for span in &mut self.spans {
-            let start = change.follow(span.range.start, false).max(least);
+            let start = change.follow_start(span.range.start).max(least);
             span.range = start..change.follow(span.range.end, true).max(start);
             least = span.range.end;
         }

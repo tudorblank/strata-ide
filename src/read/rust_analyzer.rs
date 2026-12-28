@@ -61,7 +61,11 @@ impl RustAnalyzer {
             "capabilities": {
                 "general": { "positionEncodings": ["utf-8"] }, // columns in bytes, like the rest of Strata
                 "experimental": { "serverStatusNotification": true },
-                "textDocument": { "diagnostic": {} }, // it only looks for mistakes when we ask
+                "textDocument": {
+                    "diagnostic": {}, // it only looks for mistakes when we ask
+                    // what fits where you type. The `use` line for it comes when you take one
+                    "completion": { "completionItem": { "snippetSupport": true, "labelDetailsSupport": true, "deprecatedSupport": true, "resolveSupport": { "properties": ["documentation", "additionalTextEdits"] } } },
+                },
             },
             "initializationOptions": options(careful),
         })])?;
@@ -149,6 +153,9 @@ impl RustAnalyzer {
         }
     }
 
+    // which text it has of this file
+    pub fn version(&self, path: &str) -> Option<u64> { self.texts.get(path).map(|t| t.0) }
+
     // the path in the project, or None when it's in a library
     pub fn path(&self, uri: &str) -> Option<String> {
         places::within(&self.root, &places::from_address(uri)?)
@@ -210,7 +217,10 @@ impl RustAnalyzer {
 // build.rs and #[derive] are programs, and they run while it reads
 // cfgs: without it, it thinks we're in miri, a program that looks for mistakes. Then normal code is switched off
 fn options(careful: bool) -> Value {
-    json!({ "checkOnSave": false, "cargo": { "buildScripts": { "enable": !careful }, "cfgs": ["debug_assertions"] }, "procMacro": { "enable": !careful } })
+    json!({
+        "checkOnSave": false, "cargo": { "buildScripts": { "enable": !careful }, "cfgs": ["debug_assertions"] }, "procMacro": { "enable": !careful },
+        "completion": { "callable": { "snippets": "add_parentheses" }, "fullFunctionSignatures": { "enable": true } },
+    })
 }
 
 // the next thing it says

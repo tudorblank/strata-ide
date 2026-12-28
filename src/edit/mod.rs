@@ -70,7 +70,7 @@ impl Cursors {
         self.list = out;
     }
     // the piece gets longer or shorter along with what's in it
-    fn stretch(&mut self, change: &Change) { if let Some(r) = &mut self.within { let start = change.follow(r.start, false); *r = start..change.follow(r.end, true).max(start); } }
+    fn stretch(&mut self, change: &Change) { if let Some(r) = &mut self.within { let start = change.follow_start(r.start); *r = start..change.follow(r.end, true).max(start); } }
     // somebody else changed the text: they stay at the same letters
     pub fn follow(&mut self, change: &Change) {
         self.stretch(change);
@@ -91,7 +91,7 @@ impl Cursors {
 
 // what you did, so it can say so when you undo it
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum How { Typed, Erased, Line, Pasted, Cut, Indented, Moved, Copied, Comment, Replaced, Formatted, Outside, Together }
+pub enum How { Typed, Erased, Line, Pasted, Cut, Indented, Moved, Copied, Comment, Replaced, Formatted, Taken, Also, Outside, Together }
 
 struct Step { parts: Vec<Change>, before: Cursors, after: Cursors, how: How, when: f64, began: f64 }
 
@@ -120,6 +120,8 @@ impl Step {
             How::Comment => "a comment".into(),
             How::Replaced => if many == 1 { "replaced it once".into() } else { format!("replaced it {many} times") },
             How::Formatted => "formatted the file".into(),
+            How::Taken => short(first().map(|s| s.new.clone()).unwrap_or_default()).map_or("a suggestion".into(), |w| format!("the suggestion {w}{places}")),
+            How::Also => "a `use` line".into(),
             How::Outside => "a change from outside Strata".into(),
             How::Together => "put your changes and those from outside together".into(),
         }
@@ -147,11 +149,13 @@ impl Doc {
         self.news.push(change.clone());
         self.undone.clear();
         let first = |c: &Change| c.0.first().map(|s| (s.old.clone(), s.new.clone())).unwrap_or_default();
-        let more = !std::mem::take(&mut self.split) && matches!(how, How::Typed | How::Erased) && self.done.last().is_some_and(|last| {
+        let more = (!std::mem::take(&mut self.split) && matches!(how, How::Typed | How::Erased) || how == How::Also) && self.done.last().is_some_and(|last| {
             // a new word is a new step
             let space = |text: &str, end: bool| if end { text.ends_with(char::is_whitespace) } else { text.starts_with(char::is_whitespace) };
             let (was, is) = (last.parts.last().map(first).unwrap_or_default(), first(&change));
             let word = how == How::Typed && space(&was.1, true) && !space(&is.1, false);
+            // what a suggestion needs somewhere else belongs to it. That comes a moment later
+            if how == How::Also { return last.how == How::Taken }
             last.how == how && now - last.when < PAUSE && last.after.list == before.list && !word
         });
         match self.done.last_mut().filter(|_| more) {

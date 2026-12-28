@@ -514,6 +514,26 @@ impl Pen<'_> {
     // the whole text is this now, and only what's different changes
     pub fn become_(&mut self, new: &str, how: How) { let change = merge::turn(self.text().all(), new); self.swap(change.0, how); }
 
+    // You took a suggestion for the word you were typing. `stop`: what you fill in next
+    pub fn take(&mut self, typed: &str, new: &str, stop: Range<usize>) {
+        self.each(How::Taken, |text, c| {
+            let r = c.range();
+            let start = if text.all()[..r.start].ends_with(typed) { r.start - typed.len() } else { r.start };
+            // In the middle of a word: is the rest of it in the new one too? `vi|ew` and `view`
+            let rest: usize = text.all()[r.end..].chars().take_while(|&c| is_word(c)).map(char::len_utf8).sum();
+            let name = new.split(|c| !is_word(c)).next().unwrap_or_default();
+            let end = if rest > 0 && r.is_empty() && name.ends_with(&text.all()[r.end..r.end + rest]) { r.end + rest } else { r.end };
+            // its own bracket, so typing that goes past it
+            let closer = new[stop.end..].starts_with([')', ']', '}', '>']);
+            One { range: start..end, new: new.into(), from: stop.start, to: stop.end, closer }
+        });
+    }
+    // and this has to change for it too, somewhere else
+    pub fn also(&mut self, swaps: &[(Range<usize>, String)]) {
+        let swaps = swaps.iter().map(|(r, new)| Swap { at: r.start, old: self.text().all()[r.clone()].into(), new: new.clone() }).collect();
+        self.swap(swaps, How::Also);
+    }
+
     // you write in one piece, but this is about the whole text
     pub fn everywhere(&mut self, what: impl FnOnce(&mut Self)) {
         let (within, known) = (self.on.within.take(), self.doc.fresh().len());
@@ -723,6 +743,35 @@ mod tests {
         p.typed("//");
         p.on.within = Some(6..16);
         assert!(p.undo(true).is_some() && p.on.within == Some(4..14) && p.on.main().to == 4);
+    }
+
+    #[test]
+    fn takes_a_suggestion() {
+        let take = |typed: &'static str, new: &'static str, stop: Range<usize>| move |p: &mut Pen| p.take(typed, new, stop.clone());
+        check("s.sp|;", take("sp", "split()", 6..6), "s.split(|);");
+        check("So| So|", take("So", "Some(())", 5..7), "Some(‹()|) Some(‹()|)");
+        check("self.vi|ew.a", take("vi", "view", 4..4), "self.view|.a");
+        check("So|me_x", take("So", "Some()", 5..5), "Some(|)me_x"); // not the end of that one
+        check("fn ne|", take("fn ne", "fn next() {}", 11..11), "fn next() {|}");
+        check("a.| b", take("", "len()", 5..5), "a.len()| b");
+        // its bracket is there already, and then you type on
+        check("sp|", |p| { p.take("sp", "split()", 6..6); p.typed("x"); p.typed(")"); }, "split(x)|");
+        // the `use` line is part of it, also when you write in one piece only
+        let (mut doc, mut on) = read("fn a() { Ha| }");
+        on.within = Some(0..13);
+        let mut pen = Pen { doc: &mut doc, on: &mut on, now: 0.0 };
+        pen.take("Ha", "HashMap", 7..7);
+        pen.everywhere(|p| p.also(&[(0..0, "use x;\n".into())]));
+        assert_eq!((say(pen.doc, pen.on), pen.on.within.clone()), ("use x;\nfn a() { HashMap| }".into(), Some(7..25)));
+        assert_eq!(pen.undo(true).as_deref(), Some("the suggestion “HashMap”"));
+        assert_eq!(say(pen.doc, pen.on), "fn a() { Ha| }");
+        pen.undo(false);
+        assert_eq!(say(pen.doc, pen.on), "use x;\nfn a() { HashMap| }");
+        // you typed on before it came: then it's one of its own
+        let mut pen = Pen { doc: &mut doc, on: &mut on, now: 0.0 };
+        pen.typed("x");
+        pen.everywhere(|p| p.also(&[(0..0, "use y;\n".into())]));
+        assert_eq!(pen.undo(true).as_deref(), Some("a `use` line"));
     }
 
     #[test]

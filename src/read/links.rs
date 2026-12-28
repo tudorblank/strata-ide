@@ -66,8 +66,10 @@ pub struct Reader {
     files: HashMap<String, Arc<Facts>>, // as they were when we asked
     links: HashMap<String, Links>,
     doubt: BTreeSet<String>,
+    failed: usize, // so many times in a row it broke while you typed
 }
 
+const FAILS: usize = 3; // then we stop asking, or it would start again with each letter
 const PART: usize = 120_000; // letters of code that `settle` asks about at once
 
 // what has to be asked now, what can wait, and where names in the changed files went
@@ -86,6 +88,19 @@ impl Reader {
     pub fn careful(&self) -> bool { self.careful }
     pub fn forget(&mut self) { *self = Self::new(self.careful, self.stop.clone()); }
     pub fn sure(&self) -> bool { self.doubt.is_empty() }
+
+    // Something about the texts as they are while you type. The next time the map is read, it sees the files again as they are on the disk.
+    // None: there's nobody to ask
+    pub fn typing<T>(&mut self, root: &Path, texts: &[(String, String)], ask: impl FnOnce(&mut RustAnalyzer) -> Result<T, String>) -> Option<T> {
+        if self.files.is_empty() || self.failed >= FAILS { return None }
+        let own = |path: &str| texts.iter().any(|t| t.0 == path);
+        let files = self.files.iter().filter(|f| !own(f.0)).map(|(path, facts)| (path.as_str(), facts.text.as_str())).chain(texts.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+        let done = open(&mut self.it, root, &self.setup.lock, self.careful, &self.stop).and_then(|it| { it.show(files)?; ask(it) });
+        match done {
+            Ok(done) => { self.failed = 0; Some(done) }
+            Err(why) => { eprintln!("while you typed: {why}"); (self.it, self.failed) = (None, self.failed + 1); None }
+        }
+    }
 
     pub fn read(&mut self, root: &Path, files: &[File], setup: Setup) -> Result<&HashMap<String, Links>, String> {
         if self.setup != setup { (self.it, self.files, self.links, self.setup) = (None, HashMap::new(), HashMap::new(), setup); self.doubt.clear(); }
@@ -159,10 +174,16 @@ impl Reader {
         found.inspect_err(|_| self.it = None)
     }
     fn ask_once(&mut self, root: &Path, files: &[impl Text], which: &HashSet<String>) -> Result<HashMap<String, Links>, String> {
-        let it = match &mut self.it { Some(it) => it, none => none.insert(RustAnalyzer::start(root, &places::work_folder(root).map_err(|e| format!("can't make a folder for rust-analyzer: {e}"))?, &self.setup.lock, self.careful, self.stop.clone())?) };
+        let it = open(&mut self.it, root, &self.setup.lock, self.careful, &self.stop)?;
         it.show(files.iter().map(|f| (f.path(), f.text())))?;
         read(it, files, which)
     }
+}
+
+// the one we have, or a new one
+fn open<'a>(it: &'a mut Option<RustAnalyzer>, root: &Path, lock: &Path, careful: bool, stop: &Stop) -> Result<&'a mut RustAnalyzer, String> {
+    let work = || places::work_folder(root).map_err(|e| format!("can't make a folder for rust-analyzer: {e}"));
+    Ok(match it { Some(it) => it, none => none.insert(RustAnalyzer::start(root, &work()?, lock, careful, stop.clone())?) })
 }
 
 // a file and what's in it

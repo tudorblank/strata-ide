@@ -31,6 +31,7 @@ pub enum Act {
     Text(Id), // the file it's in, in the File View
     Write(u64), // you clicked in the text of that file
     Seek(Seek), // in the bar that finds words in a file
+    Offer(usize), // take this one of what fits where you type
     Stop, // writing in a box on the map
     Widen, // from there to its whole file
     Stays(u64, bool), // two people changed the same lines of it: yours stays, or theirs
@@ -101,7 +102,7 @@ pub enum Seek { Next(bool), Replace, All, Case, Whole, Field(bool), More, Close 
 
 // what can be scrolled
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scroll { Panel, Strip, Blocks, File(u64), Found }
+pub enum Scroll { Panel, Strip, Blocks, File(u64), Found, Offers }
 
 // what resting on something shows
 #[derive(Clone, Copy, PartialEq, Debug)]

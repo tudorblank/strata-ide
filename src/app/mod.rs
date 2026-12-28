@@ -3,6 +3,7 @@ pub mod desk;
 mod in_box;
 mod input;
 mod notes;
+mod offers;
 mod typing;
 pub mod window;
 mod windows;
@@ -10,6 +11,7 @@ mod windows;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::dock::{Dock, Pane, Place as Room, Side, Spot};
 use crate::git::Past;
@@ -19,6 +21,7 @@ use crate::draw::paint::{color, Painter, Rect, rect};
 use crate::map::data::{Place, Since};
 use crate::map::intro::Part;
 use crate::map::world::World;
+use crate::offers::Question;
 use crate::problems::said::{Checked, Level};
 use crate::reader::News;
 use crate::side::block_view::Blocks;
@@ -57,6 +60,8 @@ pub enum Wish {
     Again, // read the project once more
     Paste,
     Format { path: String, text: String }, // with rustfmt
+    Offers(Arc<Question>), // what fits where you type
+    More(Arc<Question>, serde_json::Value), // you took this one: what else does it need
     Whole, // the whole screen, or a window again
 }
 
@@ -99,6 +104,7 @@ pub struct App {
     sketched: u64, // the map shows what's in the files since this turn
     wrote: bool, // you changed something in it, since you came here
     finder: Finder,
+    offers: offers::Offers, // what fits where you type
     tapped_text: Option<(f64, usize, usize)>, // when, where, and how many times in a row
     touched: f64, // you typed something, or moved the cursor. It blinks from then on
     half: String, // a letter that isn't finished yet
@@ -156,7 +162,7 @@ impl App {
         view.read = yours.read().iter().copied().collect();
         let (dock, files) = windows::from_last_time(&yours);
         Self {
-            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, in_text: false, boxed: None, jump: None, sketched: 0, wrote: false, finder: Finder::default(), tapped_text: None, touched: 0.0, half: String::new(), copied: None, asks: None, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
+            view, ready: false, mode: None, doc: Doc::default(), strip: Strip::default(), search: Search::default(), dock, blocks: Blocks::new(yours.pins().to_vec()), files, in_text: false, boxed: None, jump: None, sketched: 0, wrote: false, finder: Finder::default(), offers: offers::Offers::default(), tapped_text: None, touched: 0.0, half: String::new(), copied: None, asks: None, hint: None, stepped: 0.0, tapped: None, tapped_tab: None, opened: f64::MIN, walk: None, home: None,
             history: Vec::new(), ahead: Vec::new(), tests: false, yours, state: ("Reading the code…".into(), false), reading: true, changed: false, updating: None, waiting: None, trouble: None, checked: Checked::default(), checking: None, explained: HashMap::new(), stories: HashMap::new(), telling: None, peek: None, due: None, zones: Zones::default(),
             mouse: None, down: None, wishes: Vec::new(), w: 1000.0, h: 700.0, now: 0.0, last: None, page: None, caret: Rect::default(),
             leaf: Leaf::Here, moving: false, held: Held::default(), writing: None, clicked: None, placed: HashMap::new(), hang: None, until: None, noted: false,
@@ -186,6 +192,8 @@ impl App {
             News::Explained(code, text) => { self.explained.insert(code, Some(crate::map::intro::read(&text))); if self.ready { self.light(); } }
             News::Changed(yes) => self.changed = yes,
             News::Formatted { path, was, now } => self.formatted(&path, &was, now),
+            News::Offers(about, all) => self.offered(about, all),
+            News::More(about, edits) => self.more_of_it(&about, edits),
             News::Notes => { self.noted = true; self.catch_up(); }
             // same code, compared with something else. You asked for that
             News::Compared(world) => { if !self.reading { self.say(String::new(), false); } self.waiting = Some(world); self.catch_up(); }
@@ -550,6 +558,7 @@ impl App {
             Act::Pin(tile) => self.pin(tile),
             Act::Text(id) => self.open_text(id, true),
             Act::Write(_) => {}
+            Act::Offer(n) => self.take_offer(Some(n)),
             Act::Seek(seek) => self.seek(seek),
             Act::Stop => self.stop_writing(),
             Act::Widen => self.widen(),
@@ -804,7 +813,7 @@ impl App {
         if self.search.open { self.search.line.write(words, false); self.look(); }
         else if let Some(w) = &mut self.writing { w.line.write(words, true); self.wrote(); }
         else if self.finds() { self.typed_in_find(words); }
-        else if let Some(id) = self.pen() { self.edit(id, |p| p.typed(words)); }
+        else if let Some(id) = self.pen() { self.edit(id, |p| p.typed(words)); self.offer(words); }
     }
     fn choose(&mut self, at: usize) {
         let Some(found) = self.search.found(at).filter(|f| *f != Found::Nothing) else { return };
@@ -942,6 +951,8 @@ impl App {
         if self.sees_graph() && let Some(walk) = &self.walk && let Some(tour) = self.view.world.map.tours.iter().find(|t| t.name == walk.name) { draw_tour(p, &mut zones, tour, walk.at, map); }
 
         p.layer = 6;
+        self.step_offers();
+        self.draw_offers(p, &mut zones);
         if self.search.open { self.caret = self.search.draw(p, &mut zones, self.w, self.h); }
         p.layer = 7;
         if let Some((peek, x, y)) = &self.peek { draw_peek(p, &self.view.world, self.view.char_width, peek, *x, *y, (self.w, self.h)); }
